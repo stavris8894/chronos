@@ -85,9 +85,12 @@ services:
       redpanda:
         condition: service_healthy
     environment:
+      NOTIFICATION_ADDR: "0.0.0.0:50054"
       NOTIFICATION_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/notification_db"
       CHRONOS_KAFKA_BROKERS: "redpanda:9092"
       NOTIFICATION_GROUP_ID: "notification-svc"
       FLOW_INSPECTOR_URL: "http://chronos-inspector:3000"
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
+    ports:
+      - "50054:50054"

@@ -12,12 +12,16 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 chronos-broker-kafka.workspace = true
 chronos-core.workspace = true
+chronos-grpc.workspace = true
 chronos-proto.workspace = true
 chronos-store-pg.workspace = true
 ecommerce-contracts = { path = "../../contracts", features = ["telemetry"] }
 sqlx.workspace = true
 tokio.workspace = true
+tonic.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true

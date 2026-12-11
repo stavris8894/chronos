@@ -1328,15 +1328,19 @@ name = "notification-svc"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "chronos-broker-kafka",
  "chronos-core",
+ "chronos-grpc",
  "chronos-proto",
  "chronos-store-pg",
  "ecommerce-contracts",
  "sqlx",
  "tokio",
+ "tonic",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
