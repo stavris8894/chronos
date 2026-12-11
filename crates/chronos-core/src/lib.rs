@@ -9,6 +9,7 @@ pub mod handler;
 pub mod memory;
 pub mod projection;
 pub mod store;
+pub mod upcast;
 
 /// Convenient re-exports of the most commonly used Chronos types and traits.
 pub mod prelude {
@@ -25,9 +26,13 @@ pub mod prelude {
         InMemoryBroker, InMemoryCheckpointStore, InMemoryEventStore, InMemoryInboxStore,
         InMemoryReadStore,
     };
-    pub use crate::projection::{CheckpointStore, Projection, ProjectionRunner, ReadApplyOutcome};
+    pub use crate::projection::{
+        CheckpointStore, Projection, ProjectionLag, ProjectionManager, ProjectionManagerConfig,
+        ProjectionRunner, ReadApplyOutcome,
+    };
     pub use crate::store::{
         AppendResult, CompactionResult, EventStore, ExpectedVersion, LoadedStream, NewEvent,
         NewOutboxMessage,
     };
+    pub use crate::upcast::{EventUpcaster, UpcasterChain, UpcastingEventStore, upgrade_envelope};
 }
