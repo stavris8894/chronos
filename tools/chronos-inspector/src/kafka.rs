@@ -809,7 +809,10 @@ pub fn build_publish_payload(
             }
 
             let mut ce = builder.build();
-            let content_type = if serde_json::from_str::<Value>(&req.payload).is_ok() {
+            let trimmed = req.payload.trim();
+            let content_type = if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            {
                 "application/json"
             } else {
                 "text/plain; charset=utf-8"
