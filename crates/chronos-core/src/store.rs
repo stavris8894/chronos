@@ -198,6 +198,14 @@ pub trait EventStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<EventEnvelope>, ChronosError>;
 
+    /// Returns the highest `global_sequence` currently recorded in the store (`0` if empty).
+    ///
+    /// Used by [`crate::projection::ProjectionRunner::lag_report`] and
+    /// [`crate::projection::ProjectionManager::lag_report`] to compute per-projection lag.
+    async fn head_global_sequence(&self) -> Result<u64, ChronosError> {
+        Ok(0)
+    }
+
     /// Persists a non-destructive Protobuf snapshot without deleting historical events.
     async fn save_snapshot(&self, snapshot: SnapshotRecord) -> Result<(), ChronosError>;
 

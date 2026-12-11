@@ -13,6 +13,7 @@ Complete reference of all configuration structs, policy enums, default values, a
 | `with_compaction_policy(policy)` | `CompactionPolicy` | `CompactionPolicy::Never` | Controls automatic snapshotting and terminal stream compaction. |
 | `with_event_source(source)` | `String` | `"chronos://default"` | CNCF CloudEvents `source` URI stamped on outgoing integration events. |
 | `with_default_ordering(key)` | `OrderingKey` | `OrderingKey::AggregateId` | Default external broker partition-key strategy when neither the command nor event overrides it. |
+| `with_upcasters(chain)` | `Arc<UpcasterChain>` | `None` | Optional event upcasting chain applied to historical events during aggregate stream replay. |
 
 ### `CompactionPolicy` (Enum)
 
@@ -62,6 +63,27 @@ Controls Kafka / broker partition routing and CNCF CloudEvents `partitionkey` (`
 | `ExpectedVersion::NoStream` | Append succeeds only if the stream does not exist yet (version `0`). |
 | `ExpectedVersion::Exact(v)` | Append succeeds only if the current stream version equals `v`; otherwise returns `ChronosError::ConcurrencyConflict`. |
 | `ExpectedVersion::Any` | Disables optimistic version check (always appends at the latest version). |
+
+### `ProjectionManagerConfig`
+
+Coordinates multiple independent `Projection`s with background polling, graceful shutdown, `rebuild(name)` / `rebuild_all()`, and `lag_report()`.
+
+| Field / Builder | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `batch_size` / `.with_batch_size(n)` | `usize` | `100` | Maximum events fetched per `sync_once`, `catch_up`, and `rebuild` batch. |
+| `poll_interval` / `.with_poll_interval(d)` | `Duration` | `200ms` | Polling interval for `ProjectionManager::run` / `spawn`. |
+| `error_backoff` / `.with_error_backoff(d)` | `Duration` | `500ms` | Backoff delay after transient projection sync errors before retrying. |
+| `ProjectionManager::with_upcasters(chain)` | `Arc<UpcasterChain>` | `None` | Optional event upcasting chain applied to historical events before dispatching to projections. |
+
+### `UpcasterChain` & `UpcastingEventStore`
+
+Zero-migration schema evolution for immutable append-only event logs (`v1 -> v2 -> v3` chaining with built-in cycle detection; compacted checkpoints pass through untouched).
+
+| Type / Method | Behavior |
+| :--- | :--- |
+| `UpcasterChain::new().register(u)` | Registers an `EventUpcaster` matching `source_event_type()` (and optional `source_schema_version()`). |
+| `UpcastingEventStore::new(store, chain)` | Store-wide `EventStore` decorator that transparently upcasts events on `load_stream` and `read_all_from` for all handlers and projections. |
+| `upgrade_envelope(env, type, ver, payload)` | Helper for `EventUpcaster::upcast` that updates event type, schema version, and payload while preserving sequence numbers and metadata. |
 
 ---
 

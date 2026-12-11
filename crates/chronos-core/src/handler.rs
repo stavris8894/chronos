@@ -14,6 +14,7 @@ use crate::projection::CheckpointStore;
 use crate::store::{
     AppendResult, CompactionResult, EventStore, ExpectedVersion, NewEvent, NewOutboxMessage,
 };
+use crate::upcast::UpcasterChain;
 
 /// Configures automatic snapshotting and terminal-state compaction behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,6 +53,7 @@ pub struct CommandHandler<A, S, C> {
     policy: CompactionPolicy,
     event_source: String,
     default_ordering: OrderingKey,
+    upcasters: Option<Arc<UpcasterChain>>,
     _marker: PhantomData<fn() -> A>,
 }
 
@@ -83,6 +85,7 @@ where
             policy,
             event_source: format!("/chronos/{}", A::AGGREGATE_TYPE),
             default_ordering: OrderingKey::AggregateId,
+            upcasters: None,
             _marker: PhantomData,
         }
     }
@@ -107,6 +110,14 @@ where
         self
     }
 
+    /// Attaches an [`UpcasterChain`] to transparently upgrade historical domain
+    /// events when replaying aggregate streams in [`load`](Self::load).
+    #[must_use]
+    pub fn with_upcasters(mut self, upcasters: Arc<UpcasterChain>) -> Self {
+        self.upcasters = Some(upcasters);
+        self
+    }
+
     /// Reconstructs aggregate `aggregate_id` by loading its latest snapshot or compacted
     /// checkpoint message and replaying any trailing internal Protobuf events.
     ///
@@ -126,7 +137,12 @@ where
             None => A::default(),
         };
 
-        for envelope in &loaded.events {
+        let events = match &self.upcasters {
+            Some(chain) => chain.upcast_all(loaded.events)?,
+            None => loaded.events,
+        };
+
+        for envelope in &events {
             if envelope.is_compacted {
                 let proto_state: A::Snapshot = decode_proto(&envelope.payload)?;
                 aggregate = A::from_snapshot(proto_state);
