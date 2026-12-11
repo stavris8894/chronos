@@ -9,6 +9,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chronos_core::prelude::*;
+use chronos_proto::cloudevents::{
+    ATTR_CORRELATION_ID, ATTR_DATACONTENTTYPE, ATTR_SUBJECT, PROTOBUF_CONTENT_TYPE, SPEC_VERSION,
+    attr_str, decode_data,
+};
 use chronos_proto::decode_proto;
 use chronos_proto::v1::EventEnvelope;
 use thiserror::Error;
@@ -314,6 +318,7 @@ impl Projection for OrderSummaryProjection {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn full_lifecycle_projection_outbox_and_safe_terminal_compaction() {
     let store = Arc::new(InMemoryEventStore::new());
     let checkpoints = Arc::new(InMemoryCheckpointStore::new());
@@ -332,7 +337,8 @@ async fn full_lifecycle_projection_outbox_and_safe_terminal_compaction() {
         Arc::clone(&store),
         Arc::clone(&checkpoints),
         CompactionPolicy::CompactOnTerminal,
-    );
+    )
+    .with_event_source("/services/order-svc");
 
     let meta = Metadata::with_correlation_id("corr-order-1");
 
@@ -372,13 +378,24 @@ async fn full_lifecycle_projection_outbox_and_safe_terminal_compaction() {
         .await
         .expect("complete order");
 
-    // 1. Outbox has the external integration event atomically queued for Kafka.
+    // 1. Outbox has the external integration event wrapped in CNCF CloudEvents v1.0.
     let pending_outbox = store.pending_outbox(10).await.expect("pending outbox");
     assert_eq!(pending_outbox.len(), 1);
     assert_eq!(pending_outbox[0].topic, "orders.events.v1");
     assert_eq!(pending_outbox[0].partition_key, "ord-1");
+    let ce = pending_outbox[0]
+        .event
+        .as_ref()
+        .expect("outbox contains CloudEvent");
+    assert_eq!(ce.id, pending_outbox[0].message_id);
+    assert_eq!(ce.source, "/services/order-svc");
+    assert_eq!(ce.spec_version, SPEC_VERSION);
+    assert_eq!(ce.r#type, "ecommerce.integration.v1.OrderCompleted");
+    assert_eq!(attr_str(ce, ATTR_SUBJECT), Some("ord-1"));
+    assert_eq!(attr_str(ce, ATTR_DATACONTENTTYPE), Some(PROTOBUF_CONTENT_TYPE));
+    assert_eq!(attr_str(ce, ATTR_CORRELATION_ID), Some("corr-order-1"));
     let decoded_ext: OrderCompletedIntegration =
-        decode_proto(&pending_outbox[0].payload).expect("decode external event");
+        decode_data(ce).expect("decode external CloudEvent payload");
     assert_eq!(decoded_ext.total_cents, 4500);
 
     // 2. Safe compaction guard: because `order_summary` projection hasn't run yet
@@ -480,4 +497,382 @@ async fn optimistic_concurrency_rejects_stale_version() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn snapshot_every_preserves_history_and_speeds_up_reload() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    let handler: CommandHandler<Order, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::SnapshotEvery(3),
+    );
+    let meta = Metadata::with_correlation_id("corr-snap");
+
+    handler
+        .execute(
+            "ord-snap",
+            OrderCommand::Create {
+                customer_id: "cust-snap".into(),
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("v1 create");
+    handler
+        .execute(
+            "ord-snap",
+            OrderCommand::AddItem {
+                sku: "A".into(),
+                price_cents: 100,
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("v2 add");
+    handler
+        .execute(
+            "ord-snap",
+            OrderCommand::AddItem {
+                sku: "B".into(),
+                price_cents: 200,
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("v3 add triggers snapshot");
+    handler
+        .execute(
+            "ord-snap",
+            OrderCommand::AddItem {
+                sku: "C".into(),
+                price_cents: 300,
+            },
+            meta,
+        )
+        .await
+        .expect("v4 trailing event after snapshot");
+
+    // Non-destructive: all 4 historical events remain in the store.
+    assert_eq!(store.stream_event_count("order", "ord-snap").await, 4);
+
+    // Loading the stream returns snapshot at v3 + only 1 trailing event (v4)!
+    let loaded = store
+        .load_stream("order", "ord-snap")
+        .await
+        .expect("load stream");
+    assert_eq!(loaded.current_version, 4);
+    assert_eq!(loaded.snapshot.as_ref().map(|s| s.version), Some(3));
+    assert_eq!(loaded.events.len(), 1);
+    assert_eq!(loaded.events[0].aggregate_version, 4);
+
+    // Reconstructed aggregate has exact totals across snapshot + trailing event.
+    let (order, version) = handler.load("ord-snap").await.expect("load aggregate");
+    assert_eq!(version, 4);
+    assert_eq!(order.item_count, 3);
+    assert_eq!(order.total_cents, 600);
+}
+
+#[tokio::test]
+async fn immediate_terminal_compaction_when_no_projections_registered() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    let handler: CommandHandler<Order, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::CompactOnTerminal,
+    );
+    let meta = Metadata::with_correlation_id("corr-noproj");
+
+    handler
+        .execute(
+            "ord-solo",
+            OrderCommand::Create {
+                customer_id: "cust-solo".into(),
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("create");
+    handler
+        .execute(
+            "ord-solo",
+            OrderCommand::AddItem {
+                sku: "ITEM-1".into(),
+                price_cents: 1200,
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("add item");
+
+    let res = handler
+        .execute(
+            "ord-solo",
+            OrderCommand::Complete {
+                order_id: "ord-solo".into(),
+                receipt_id: "rcpt-1".into(),
+            },
+            meta,
+        )
+        .await
+        .expect("complete");
+
+    // With no projections registered, min_checkpoint() is None so compaction ran immediately!
+    let compacted = res.compacted.expect("terminal compaction ran immediately");
+    assert_eq!(compacted.events_compacted, 3);
+    assert_eq!(compacted.compacted_version, 3);
+    assert_eq!(store.stream_event_count("order", "ord-solo").await, 1);
+
+    let (reloaded, version) = handler.load("ord-solo").await.expect("reload");
+    assert_eq!(version, 3);
+    assert_eq!(reloaded.total_cents, 1200);
+    assert!(reloaded.completed);
+}
+
+#[tokio::test]
+async fn multi_projection_guard_blocks_compaction_until_slowest_catches_up() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    checkpoints
+        .register_projection("fast_proj")
+        .await
+        .expect("register fast");
+    checkpoints
+        .register_projection("slow_proj")
+        .await
+        .expect("register slow");
+
+    let handler: CommandHandler<Order, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    );
+    let meta = Metadata::default();
+
+    handler
+        .execute(
+            "ord-mp",
+            OrderCommand::Create {
+                customer_id: "c1".into(),
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("v1");
+    handler
+        .execute(
+            "ord-mp",
+            OrderCommand::AddItem {
+                sku: "S1".into(),
+                price_cents: 500,
+            },
+            meta,
+        )
+        .await
+        .expect("v2");
+
+    // Fast projection is caught up (2), slow projection is behind (1) -> min_checkpoint == 1.
+    checkpoints
+        .set_checkpoint("fast_proj", 2)
+        .await
+        .expect("set fast");
+    checkpoints
+        .set_checkpoint("slow_proj", 1)
+        .await
+        .expect("set slow");
+
+    let blocked = handler.compact("ord-mp", false).await;
+    assert!(matches!(
+        blocked,
+        Err(ChronosError::CompactionBlocked {
+            stream_max_sequence: 2,
+            min_projection_checkpoint: 1,
+            ..
+        })
+    ));
+
+    // Once slow_proj catches up to 2, safe compaction succeeds.
+    checkpoints
+        .set_checkpoint("slow_proj", 2)
+        .await
+        .expect("advance slow");
+    let compacted = handler
+        .compact("ord-mp", false)
+        .await
+        .expect("safe compaction succeeds");
+    assert_eq!(compacted.events_compacted, 2);
+
+    // Force compaction on another stream bypasses lagging projections when explicitly requested.
+    handler
+        .execute(
+            "ord-force",
+            OrderCommand::Create {
+                customer_id: "c2".into(),
+            },
+            Metadata::default(),
+        )
+        .await
+        .expect("create ord-force");
+    let forced = handler
+        .compact("ord-force", true)
+        .await
+        .expect("forced compaction succeeds");
+    assert_eq!(forced.events_compacted, 1);
+}
+
+#[tokio::test]
+async fn domain_error_rejects_command_without_persisting_events_or_outbox() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    let handler: CommandHandler<Order, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    );
+
+    // Attempting to add an item before creating the order must fail with Domain error.
+    let err = handler
+        .execute(
+            "ord-invalid",
+            OrderCommand::AddItem {
+                sku: "X".into(),
+                price_cents: 100,
+            },
+            Metadata::default(),
+        )
+        .await
+        .expect_err("must reject AddItem on non-existent order");
+    assert!(matches!(err, ChronosError::Domain(_)));
+
+    assert_eq!(store.stream_event_count("order", "ord-invalid").await, 0);
+    assert_eq!(
+        store.pending_outbox(10).await.expect("outbox").len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn append_after_compaction_and_zero_extra_db_startup_warmup() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    let handler: CommandHandler<Order, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    );
+    let meta = Metadata::default();
+
+    handler
+        .execute(
+            "ord-mix",
+            OrderCommand::Create {
+                customer_id: "cust-mix".into(),
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("v1");
+    handler
+        .execute(
+            "ord-mix",
+            OrderCommand::AddItem {
+                sku: "A".into(),
+                price_cents: 1000,
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("v2");
+
+    // Compact at version 2 (mid-lifecycle), then append version 3 afterward.
+    handler.compact("ord-mix", true).await.expect("compact v2");
+    handler
+        .execute(
+            "ord-mix",
+            OrderCommand::AddItem {
+                sku: "B".into(),
+                price_cents: 2500,
+            },
+            meta,
+        )
+        .await
+        .expect("v3 after compaction");
+
+    // Stream now has 2 records: 1 compacted checkpoint (v2) + 1 normal event (v3).
+    assert_eq!(store.stream_event_count("order", "ord-mix").await, 2);
+    let (reloaded, version) = handler.load("ord-mix").await.expect("load post-compaction");
+    assert_eq!(version, 3);
+    assert_eq!(reloaded.item_count, 2);
+    assert_eq!(reloaded.total_cents, 3500);
+
+    // Simulate a fresh service restart in Zero-Extra-DB mode warming up an empty InMemoryReadStore.
+    let fresh_read_store = Arc::new(InMemoryReadStore::<String, OrderSummaryView>::new());
+    let fresh_checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    let mut runner = ProjectionRunner::new(Arc::clone(&store), Arc::clone(&fresh_checkpoints));
+    runner
+        .register(Arc::new(OrderSummaryProjection {
+            read_store: Arc::clone(&fresh_read_store),
+        }))
+        .await
+        .expect("register");
+
+    let warmed = runner.catch_up(100).await.expect("warm up read store");
+    assert_eq!(warmed, 2);
+    let view = fresh_read_store
+        .get(&"ord-mix".to_owned())
+        .await
+        .expect("warmed view exists");
+    assert_eq!(view.customer_id, "cust-mix");
+    assert_eq!(view.item_count, 2);
+    assert_eq!(view.total_cents, 3500);
+}
+
+#[tokio::test]
+async fn outbox_pagination_and_partial_mark_published() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    let handler: CommandHandler<Order, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    );
+
+    for id in ["ord-o1", "ord-o2", "ord-o3"] {
+        handler
+            .execute(
+                id,
+                OrderCommand::Create {
+                    customer_id: "c".into(),
+                },
+                Metadata::default(),
+            )
+            .await
+            .expect("create");
+        handler
+            .execute(
+                id,
+                OrderCommand::Complete {
+                    order_id: id.into(),
+                    receipt_id: format!("r-{id}"),
+                },
+                Metadata::default(),
+            )
+            .await
+            .expect("complete");
+    }
+
+    let first_two = store.pending_outbox(2).await.expect("fetch 2");
+    assert_eq!(first_two.len(), 2);
+
+    store
+        .mark_outbox_published(std::slice::from_ref(&first_two[0].message_id))
+        .await
+        .expect("mark first published");
+
+    let remaining = store.pending_outbox(10).await.expect("fetch remaining");
+    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining[0].partition_key, "ord-o2");
+    assert_eq!(remaining[1].partition_key, "ord-o3");
 }

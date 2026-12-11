@@ -50,6 +50,7 @@ pub struct CommandHandler<A, S, C> {
     store: Arc<S>,
     checkpoints: Arc<C>,
     policy: CompactionPolicy,
+    event_source: String,
     _marker: PhantomData<fn() -> A>,
 }
 
@@ -59,15 +60,25 @@ where
     S: EventStore,
     C: CheckpointStore,
 {
-    /// Creates a new command handler for aggregate `A`.
+    /// Creates a new command handler for aggregate `A` with default `CloudEvents`
+    /// `source` set to `"/chronos/<AGGREGATE_TYPE>"`.
     #[must_use]
     pub fn new(store: Arc<S>, checkpoints: Arc<C>, policy: CompactionPolicy) -> Self {
         Self {
             store,
             checkpoints,
             policy,
+            event_source: format!("/chronos/{}", A::AGGREGATE_TYPE),
             _marker: PhantomData,
         }
+    }
+
+    /// Sets a custom `CloudEvents` `source` URI-reference for external integration events
+    /// emitted by this handler (e.g., `"/services/order-svc"`).
+    #[must_use]
+    pub fn with_event_source(mut self, source: impl Into<String>) -> Self {
+        self.event_source = source.into();
+        self
     }
 
     /// Reconstructs aggregate `aggregate_id` by loading its latest snapshot or compacted
@@ -141,7 +152,10 @@ where
             .map(|event| NewOutboxMessage {
                 topic: event.topic().to_owned(),
                 partition_key: aggregate_id.to_owned(),
+                source: self.event_source.clone(),
                 event_type: event.event_type().to_owned(),
+                subject: Some(aggregate_id.to_owned()),
+                data_schema: event.data_schema().map(str::to_owned),
                 payload: encode_proto(event),
                 metadata: metadata.clone(),
             })

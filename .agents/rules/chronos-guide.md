@@ -10,7 +10,7 @@
 - **Protobuf Everywhere**: Internal domain events, aggregate snapshots/compacted states, external Kafka integration events, and gRPC contracts all use Protocol Buffers (`prost` / `tonic`). Shared envelopes live in `chronos-proto`.
 - **Internal vs. External Event Boundary**:
   - `DomainEvent`: internal facts stored in the service's Write DB (driving aggregate replay & projections).
-  - `IntegrationEvent`: explicit external contracts queued atomically in the **Transactional Outbox** and published to Kafka/MQ.
+  - `IntegrationEvent`: explicit external contracts wrapped in **CNCF CloudEvents v1.0** (`io.cloudevents.v1.CloudEvent` Protobuf format), queued atomically in the **Transactional Outbox**, and published to Kafka/MQ.
 - **Event Replay + Safe Compaction**:
   - Aggregates reconstruct state by replaying internal Protobuf events (starting from the latest snapshot or compacted checkpoint).
   - Terminal-state aggregates (`aggregate.is_terminal() == true`) or explicit `compact()` calls collapse historical events `<= version` into **1 single compacted Protobuf checkpoint message** (`is_compacted = true`).
@@ -26,5 +26,6 @@
 - Keep `[workspace.lints]` green with **0 warnings**: run `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings` after every change.
 - `#![forbid(unsafe_code)]` workspace-wide.
 - No `.unwrap()` or `.expect()` in library code (except provably infallible invariants like encoding into a growable `Vec<u8>`, documented with a comment). Use `thiserror` error enums and `?`.
+- **Pre-1.0 Database Schema Policy**: Until Chronos publishes a stable `1.0` release, evolve canonical SQL schema files (`schema/write.sql`, `schema/read.sql`) in-place and drop/recreate tables (`reset_schema()`) rather than maintaining incremental migration scripts.
 - Keep `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` updated whenever a phase or crate is added.
 - Start with clean Rust traits; defer proc-macros (`chronos-macros`) until the core API stabilizes.

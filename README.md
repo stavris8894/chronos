@@ -23,11 +23,12 @@ An Event-Driven Architecture (EDA), CQRS, Event Sourcing, and Saga framework for
 chronos/
 ├── .agents/rules/       # Workspace architecture & Rust guidelines
 ├── docs/                # Architecture documentation & roadmap
+├── docker-compose.yml   # Local Postgres Write DB #1, Read DB #2 & Redpanda
 ├── crates/
 │   ├── chronos-proto/   # Shared Protobuf envelope, snapshot & outbox schemas
-│   └── chronos-core/    # Core traits, CommandHandler, ProjectionRunner & in-memory engine
+│   ├── chronos-core/    # Core traits, CommandHandler, ProjectionRunner & in-memory engine
+│   └── chronos-store-pg/# PostgreSQL Write DB #1 + Read DB #2 & LISTEN/NOTIFY worker
 └── (upcoming)
-    ├── chronos-store-pg/
     ├── chronos-broker-kafka/
     ├── chronos-grpc/
     ├── chronos-saga/
@@ -37,6 +38,30 @@ chronos/
 ## Quick Start
 
 ```bash
+# Unit & in-memory tests + strict pedantic lints
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+
+# Live 2-DB PostgreSQL integration tests (Write DB #1 + Read DB #2)
+docker compose up -d postgres-write postgres-read
+cargo test -p chronos-store-pg -- --ignored
+
+# Criterion micro-benchmarks (Protobuf, CloudEvents v1.0, Replay vs. Compaction)
+cargo bench --bench proto_encoding --bench engine_benchmarks
 ```
+
+## Benchmarks (Apple Silicon, Release Mode)
+
+| Benchmark | Median Time | Notes |
+| :--- | ---: | :--- |
+| `chronos_proto/event_envelope_encode` | **123 ns** | `prost` wire encoding |
+| `chronos_proto/event_envelope_decode` | **424 ns** | `prost` wire decoding |
+| `chronos_proto/cloudevent_build_and_encode` | **886 ns** | CNCF CloudEvents v1.0 + `proto_data` + trace attributes |
+| `chronos_proto/cloudevent_decode_with_payload` | **1.03 µs** | CloudEvent envelope + typed Protobuf payload decode |
+| `command_handler/execute_with_cloudevent_outbox` | **3.26 µs** | ~307K cmds/sec (load + validate + event + CloudEvent outbox) |
+| `aggregate_load/full_replay_events/100` | **13.39 µs** | Full replay of 100 Protobuf events |
+| `aggregate_load/full_replay_events/500` | **68.09 µs** | Full replay of 500 Protobuf events |
+| `aggregate_load/full_replay_events/1000` | **139.92 µs** | Full replay of 1,000 Protobuf events |
+| `aggregate_load/compacted_1_message_after_1000_events` | **191 ns** | **~733× faster** than replaying 1,000 events |
+| `projection_rebuild/100_aggregates_1000_raw_events` | **186.25 µs** | ~537K aggregates/sec |
+| `projection_rebuild/100_aggregates_compacted_to_100_messages` | **17.01 µs** | **~10.9× faster** (~5.88M aggregates/sec) |

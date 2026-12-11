@@ -158,14 +158,13 @@ impl EventStore for InMemoryEventStore {
 
         let mut queued_outbox = Vec::with_capacity(outbox.len());
         for msg in outbox {
+            let message_id = Uuid::now_v7().to_string();
+            let cloud_event = msg.to_cloud_event(&message_id, now_timestamp());
             let envelope = OutboxEnvelope {
-                message_id: Uuid::now_v7().to_string(),
+                message_id,
                 topic: msg.topic,
                 partition_key: msg.partition_key,
-                event_type: msg.event_type,
-                payload: msg.payload.to_vec(),
-                created_at: Some(now_timestamp()),
-                metadata: Some(msg.metadata.into()),
+                event: Some(cloud_event),
             };
             guard.outbox.push((envelope.clone(), false));
             queued_outbox.push(envelope);

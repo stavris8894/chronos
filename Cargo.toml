@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/chronos-proto",
     "crates/chronos-core",
+    "crates/chronos-store-pg",
 ]
 
 [workspace.package]
@@ -14,10 +15,15 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 # Internal crates
 chronos-proto = { path = "crates/chronos-proto" }
+chronos-core = { path = "crates/chronos-core" }
 
 # Async runtime & traits
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 async-trait = "0.1"
+
+# Database
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "chrono"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 # Protobuf
 prost = "0.14"
@@ -29,6 +35,9 @@ bytes = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
 tracing = "0.1"
+
+# Benchmarking
+criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

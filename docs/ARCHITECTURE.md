@@ -47,7 +47,7 @@ Chronos is a modular **Event-Driven Architecture (EDA)**, **CQRS**, **Event Sour
 One schema toolchain (`prost` + `tonic`) powers:
 - **Write DB Event Store**: Internal domain events stored as `EventEnvelope` (`payload: bytes`, `event_type`, `schema_version`, `is_compacted`, `EventMetadata`).
 - **Snapshots & Compaction**: Aggregate state serialized as `SnapshotRecord` / compacted `EventEnvelope`.
-- **External Messaging**: Integration events wrapped in `OutboxEnvelope` (`topic`, `partition_key`, `event_type`, `payload`, `EventMetadata`) and published to Kafka.
+- **External Messaging**: Integration events wrapped in CNCF **CloudEvents v1.0** (`io.cloudevents.v1.CloudEvent` inside `OutboxEnvelope` with `topic`, `partition_key`, `source`, `type`, `subject`, `time`, `traceparent`, `correlationid`, `causationid`, and `proto_data`) and published to Kafka.
 - **Service-to-Service RPC**: Synchronous commands and queries over `tonic` gRPC.
 
 ### 2.2 Internal Domain Events vs. External Integration Events
@@ -83,10 +83,10 @@ Projections implement one trait (`Projection`) and run in either mode without ch
 
 | Crate | Status | Responsibility |
 | :--- | :--- | :--- |
-| `chronos-proto` | Implemented | Shared `.proto` contracts (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`) & `prost` helpers |
+| `chronos-proto` | Implemented | Shared `.proto` contracts (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`, plus CNCF `io.cloudevents.v1.CloudEvent`) & `prost` helpers |
 | `chronos-core` | Implemented | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`), `CommandHandler`, `ProjectionRunner`, and in-memory engine |
-| `chronos-store-pg` | Planned (Phase 2) | PostgreSQL Write DB (`sqlx` migrations, ACID event+outbox append, snapshots, safe compaction) + Read DB adapter |
-| `chronos-read-store` | Planned (Phase 2) | Additional Read DB #2 adapters (e.g. PostgreSQL #2 / MongoDB / Redis) |
+| `chronos-store-pg` | Implemented | PostgreSQL Write DB (`PgEventStore`: canonical `schema/write.sql` + `init_schema`/`reset_schema`, ACID event+CloudEvents outbox append, snapshots, safe compaction, `pg_notify`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY` + polling fallback) |
+| `chronos-read-store` | Optional / Future | Additional Read DB #2 adapters (e.g., MongoDB / Redis) |
 | `chronos-broker-kafka` | Planned (Phase 3) | Outbox Relay worker, Kafka producer/consumer (`rdkafka`), Inbox idempotency, retries & DLQ |
 | `chronos-grpc` | Planned (Phase 4) | `tonic` gRPC server/client interceptors for `Metadata` & OpenTelemetry trace propagation |
 | `chronos-saga` | Planned (Phase 4) | Stateful Saga orchestrator engine with compensation steps & step timeouts |

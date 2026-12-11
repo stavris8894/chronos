@@ -2,7 +2,7 @@
 
 ## Phase 1 — Core Engine & Protobuf Foundation (Completed)
 - [x] Cargo workspace setup (Rust 2024 edition, strict `clippy::pedantic`, zero `unsafe`)
-- [x] `chronos-proto`: Protobuf schemas (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`) compiled via `build.rs` + `prost`
+- [x] `chronos-proto`: Protobuf schemas (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`, and CNCF `io.cloudevents.v1.CloudEvent`) compiled via `build.rs` + `prost`
 - [x] `chronos-core`:
   - [x] `Aggregate`, `DomainEvent`, `IntegrationEvent`, `CommandOutcome`, `Metadata`
   - [x] `EventStore` trait (atomic events + outbox append, optimistic concurrency, snapshots, safe compaction)
@@ -11,16 +11,16 @@
   - [x] `InMemoryEventStore`, `InMemoryCheckpointStore`, `InMemoryReadStore` (Zero-Extra-DB mode)
   - [x] End-to-end integration tests (`order_lifecycle.rs`)
 
-## Phase 2 — Real Databases (Write DB + Dedicated Read DB #2) (Next)
-- [ ] `docker-compose.yml` for local dev (PostgreSQL Write DB, Read DB #2, Redpanda/Kafka)
-- [ ] `chronos-store-pg`:
-  - [ ] SQL migrations (`events`, `snapshots`, `outbox` tables with unique version constraints)
-  - [ ] ACID transaction for `append()` (internal events + outbox)
-  - [ ] Safe SQL compaction (`compact_stream`) & `LISTEN/NOTIFY` or polling tail for projections
-  - [ ] Integration tests against live PostgreSQL
-- [ ] Read DB #2 adapter (`CheckpointStore` + projection helper for dedicated Read DB mode — PostgreSQL #2 / MongoDB / Redis)
+## Phase 2 — Real Databases (Write DB + Dedicated Read DB #2) (Completed)
+- [x] `docker-compose.yml` for local dev (PostgreSQL Write DB #1, PostgreSQL Read DB #2, Redpanda/Kafka)
+- [x] `chronos-store-pg`:
+  - [x] Canonical pre-1.0 SQL schemas (`schema/write.sql` & `schema/read.sql`) with `init_schema()` and drop/recreate `reset_schema()`
+  - [x] ACID transaction for `append()` (internal events + CloudEvents v1.0 outbox + row-level stream lock + deadlock-free global sequence ordering)
+  - [x] Safe SQL compaction (`compact_stream`) & `PgProjectionWorker` (`LISTEN/NOTIFY` with polling fallback)
+  - [x] Dedicated Read DB #2 adapters (`PgCheckpointStore` + `PgProtoReadStore<V>`)
+  - [x] Live 2-DB PostgreSQL integration test suite (`tests/pg_cqrs_lifecycle.rs`)
 
-## Phase 3 — Kafka Broker, Outbox Relay & Inbox Idempotency
+## Phase 3 — Kafka Broker, Outbox Relay & Inbox Idempotency (Next)
 - [ ] `chronos-broker-kafka`:
   - [ ] `BrokerPublisher` / `BrokerConsumer` traits
   - [ ] Background Outbox Relay worker (`pending_outbox` -> Kafka -> `mark_outbox_published`)
@@ -39,4 +39,5 @@
 - [ ] `examples/ecommerce-saga`: 3 microservices (`order-svc`, `inventory-svc`, `payment-svc`) communicating via gRPC + Kafka, demonstrating CQRS (2 DBs + in-memory mode), terminal compaction, and Saga rollback
 - [ ] OpenTelemetry + Jaeger tracing visualization in `docker-compose.yml`
 - [ ] GitHub Actions CI (`cargo fmt --check`, `cargo clippy`, `cargo test`)
-- [ ] Benchmarks & architecture diagrams in `README.md`
+- [x] Criterion benchmarks (`chronos-proto` & `chronos-core` replay vs. compaction) in `README.md`
+- [ ] End-to-end architecture diagrams & live PostgreSQL/Kafka benchmarks in `README.md`

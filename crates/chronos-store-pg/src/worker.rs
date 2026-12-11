@@ -1,0 +1,169 @@
+//! Background projection worker combining PostgreSQL `LISTEN/NOTIFY` with a
+//! polling fallback for near-real-time, resilient CQRS read-model synchronization.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chronos_core::error::ChronosError;
+use chronos_core::projection::{CheckpointStore, ProjectionRunner};
+use sqlx::PgPool;
+use sqlx::postgres::PgListener;
+use tokio::sync::watch;
+use tokio::time::{MissedTickBehavior, interval, sleep};
+use tracing::{debug, info, warn};
+
+use crate::convert::map_sqlx_err;
+use crate::event_store::{DEFAULT_NOTIFY_CHANNEL, PgEventStore};
+
+/// Configuration for [`PgProjectionWorker`].
+#[derive(Debug, Clone)]
+pub struct PgProjectionWorkerConfig {
+    /// PostgreSQL `NOTIFY` channel to `LISTEN` on (should match
+    /// [`crate::PgEventStoreConfig::notify_channel`]).
+    pub notify_channel: String,
+    /// Maximum number of events fetched per `ProjectionRunner::catch_up` batch.
+    pub batch_size: usize,
+    /// Fallback polling interval in case a `NOTIFY` is missed during a reconnect.
+    pub poll_interval: Duration,
+    /// Backoff delay after transient listener or projection errors.
+    pub error_backoff: Duration,
+}
+
+impl Default for PgProjectionWorkerConfig {
+    fn default() -> Self {
+        Self {
+            notify_channel: DEFAULT_NOTIFY_CHANNEL.to_owned(),
+            batch_size: 100,
+            poll_interval: Duration::from_secs(2),
+            error_backoff: Duration::from_millis(500),
+        }
+    }
+}
+
+/// Continuously synchronizes registered projections whenever the Write DB commits
+/// new events (`LISTEN/NOTIFY`), with an automatic fallback poll timer for durability.
+///
+/// Works seamlessly in both Read Model modes:
+/// - **Dedicated Read DB #2**: `C = PgCheckpointStore` pointing at Read DB #2.
+/// - **Zero-Extra-DB (In-Memory)**: `C = InMemoryCheckpointStore`.
+pub struct PgProjectionWorker<C> {
+    write_pool: PgPool,
+    runner: Arc<ProjectionRunner<PgEventStore, C>>,
+    config: PgProjectionWorkerConfig,
+}
+
+impl<C> PgProjectionWorker<C>
+where
+    C: CheckpointStore + 'static,
+{
+    /// Creates a new [`PgProjectionWorker`] with default configuration.
+    #[must_use]
+    pub fn new(write_pool: PgPool, runner: Arc<ProjectionRunner<PgEventStore, C>>) -> Self {
+        Self::with_config(write_pool, runner, PgProjectionWorkerConfig::default())
+    }
+
+    /// Creates a new [`PgProjectionWorker`] with custom configuration.
+    #[must_use]
+    pub fn with_config(
+        write_pool: PgPool,
+        runner: Arc<ProjectionRunner<PgEventStore, C>>,
+        config: PgProjectionWorkerConfig,
+    ) -> Self {
+        Self {
+            write_pool,
+            runner,
+            config,
+        }
+    }
+
+    /// Runs the `LISTEN/NOTIFY` + polling fallback loop until `shutdown` sends `true`
+    /// (or the sender is dropped).
+    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), ChronosError> {
+        let mut listener = PgListener::connect_with(&self.write_pool)
+            .await
+            .map_err(map_sqlx_err("connect PgListener"))?;
+
+        listener
+            .listen(&self.config.notify_channel)
+            .await
+            .map_err(map_sqlx_err("LISTEN on notify channel"))?;
+
+        info!(
+            channel = self.config.notify_channel,
+            poll_interval_ms = self.config.poll_interval.as_millis(),
+            "PostgreSQL projection worker started"
+        );
+
+        // Catch up any backlog written before LISTEN became active.
+        self.catch_up_and_log().await;
+
+        let mut poll_ticker = interval(self.config.poll_interval);
+        poll_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // Consume the immediate first tick since we just caught up above.
+        poll_ticker.tick().await;
+
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+                notify_res = listener.recv() => {
+                    match notify_res {
+                        Ok(notification) => {
+                            debug!(
+                                channel = notification.channel(),
+                                payload = notification.payload(),
+                                "received pg_notify; draining burst and catching up projections"
+                            );
+                            // Coalesce bursts of queued notifications into one catch_up pass.
+                            while let Ok(Some(_)) = listener.try_recv().await {}
+                            self.catch_up_and_log().await;
+                        }
+                        Err(err) => {
+                            warn!(
+                                error = %err,
+                                "PgListener recv error; backing off before re-syncing"
+                            );
+                            tokio::select! {
+                                _ = shutdown.changed() => {
+                                    if *shutdown.borrow() {
+                                        break;
+                                    }
+                                }
+                                () = sleep(self.config.error_backoff) => {}
+                            }
+                            self.catch_up_and_log().await;
+                        }
+                    }
+                }
+                _ = poll_ticker.tick() => {
+                    self.catch_up_and_log().await;
+                }
+            }
+        }
+
+        info!(
+            channel = self.config.notify_channel,
+            "PostgreSQL projection worker stopped cleanly"
+        );
+        Ok(())
+    }
+
+    async fn catch_up_and_log(&self) {
+        match self.runner.catch_up(self.config.batch_size).await {
+            Ok(0) => {}
+            Ok(applied) => {
+                debug!(applied, "projection worker applied new events");
+            }
+            Err(err) => {
+                warn!(error = %err, "projection catch_up failed; will retry on next tick/notify");
+            }
+        }
+    }
+}

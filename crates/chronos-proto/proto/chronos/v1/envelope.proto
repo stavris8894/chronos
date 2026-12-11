@@ -3,6 +3,7 @@ syntax = "proto3";
 package chronos.v1;
 
 import "google/protobuf/timestamp.proto";
+import "io/cloudevents/v1/cloudevents.proto";
 
 // Cross-cutting tracing & routing metadata carried across gRPC, Write DB, and Kafka.
 message EventMetadata {
@@ -53,17 +54,15 @@ message SnapshotRecord {
   google.protobuf.Timestamp created_at = 7;
 }
 
-// External integration event queued in the Transactional Outbox and published to Kafka/MQ.
+// External integration event queued in the Transactional Outbox and published
+// to Kafka/MQ wrapped in a standard CNCF CloudEvents v1.0 Protobuf envelope.
 message OutboxEnvelope {
+  // Unique outbox message ID (matches `event.id`, UUIDv7).
   string message_id = 1;
   // Target broker topic, e.g. "orders.events.v1".
   string topic = 2;
   // Partition key (typically aggregate_id) to guarantee ordering per entity.
   string partition_key = 3;
-  // Fully qualified integration event type, e.g. "ecommerce.integration.v1.OrderPlaced".
-  string event_type = 4;
-  // Serialized Protobuf bytes of the external integration event.
-  bytes payload = 5;
-  google.protobuf.Timestamp created_at = 6;
-  EventMetadata metadata = 7;
+  // Standard CNCF CloudEvents v1.0 envelope carrying the integration event payload & trace context.
+  io.cloudevents.v1.CloudEvent event = 4;
 }

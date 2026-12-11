@@ -2,7 +2,10 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use chronos_proto::v1::{EventEnvelope, OutboxEnvelope, SnapshotRecord};
+use chronos_proto::Timestamp;
+use chronos_proto::cloudevents::CloudEventBuilder;
+use chronos_proto::cloudevents::v1::CloudEvent;
+use chronos_proto::v1::{EventEnvelope, EventMetadata, OutboxEnvelope, SnapshotRecord};
 
 use crate::error::ChronosError;
 use crate::event::Metadata;
@@ -31,19 +34,52 @@ pub struct NewEvent {
     pub metadata: Metadata,
 }
 
-/// Unpersisted external integration event to be stored atomically in the Outbox.
+/// Unpersisted external integration event to be wrapped in a CNCF `CloudEvents` v1.0
+/// envelope and stored atomically in the Transactional Outbox.
 #[derive(Debug, Clone)]
 pub struct NewOutboxMessage {
     /// Target Kafka/MQ topic name.
     pub topic: String,
     /// Partition key (usually `aggregate_id`) to guarantee ordering per entity.
     pub partition_key: String,
-    /// Fully qualified Protobuf integration event type name.
+    /// `CloudEvents` `source` URI-reference identifying the producing service
+    /// (e.g., `"/services/order-svc"`).
+    pub source: String,
+    /// Fully qualified Protobuf integration event type name (`CloudEvents` `type`).
     pub event_type: String,
+    /// Optional `CloudEvents` `subject` (typically `aggregate_id`).
+    pub subject: Option<String>,
+    /// Optional `CloudEvents` `dataschema` URI.
+    pub data_schema: Option<String>,
     /// Serialized Protobuf payload bytes.
     pub payload: Bytes,
-    /// Cross-cutting metadata propagated into Kafka headers.
+    /// Cross-cutting metadata mapped into `CloudEvents` extension attributes.
     pub metadata: Metadata,
+}
+
+impl NewOutboxMessage {
+    /// Wraps this outbox message in a canonical CNCF `CloudEvents` v1.0 [`CloudEvent`].
+    #[must_use]
+    pub fn to_cloud_event(
+        &self,
+        message_id: impl Into<String>,
+        occurred_at: Timestamp,
+    ) -> CloudEvent {
+        let proto_meta: EventMetadata = self.metadata.clone().into();
+        let mut builder = CloudEventBuilder::new(message_id, &self.source, &self.event_type)
+            .time(occurred_at)
+            .metadata(&proto_meta)
+            .proto_payload(self.payload.to_vec());
+
+        if let Some(subject) = &self.subject {
+            builder = builder.subject(subject);
+        }
+        if let Some(schema) = &self.data_schema {
+            builder = builder.data_schema(schema);
+        }
+
+        builder.build()
+    }
 }
 
 /// Result of loading an aggregate stream for replay.

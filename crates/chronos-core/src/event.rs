@@ -20,7 +20,8 @@ pub trait DomainEvent: Message + Default + Clone + Send + Sync + 'static {
 }
 
 /// Marker and contract for **external integration events** published to a message
-/// broker (such as Kafka) via the Transactional Outbox.
+/// broker (such as Kafka) via the Transactional Outbox, wrapped in a CNCF
+/// **`CloudEvents` v1.0** Protobuf envelope.
 ///
 /// Keeping [`IntegrationEvent`] separate from [`DomainEvent`] ensures internal
 /// refactoring never breaks downstream microservices.
@@ -28,8 +29,14 @@ pub trait IntegrationEvent: Message + Default + Clone + Send + Sync + 'static {
     /// Target message broker topic, e.g. `"orders.events.v1"`.
     fn topic(&self) -> &'static str;
 
-    /// Fully qualified integration event type, e.g. `"ecommerce.integration.v1.OrderPlaced"`.
+    /// Fully qualified integration event type (`CloudEvents` `type`),
+    /// e.g. `"ecommerce.integration.v1.OrderPlaced"`.
     fn event_type(&self) -> &'static str;
+
+    /// Optional `CloudEvents` `dataschema` URI identifying this payload's schema.
+    fn data_schema(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Placeholder [`IntegrationEvent`] for aggregates that only emit internal events
