@@ -43,7 +43,7 @@ async-trait = "0.1"
 # Database, Messaging & gRPC
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-rdkafka = { version = "0.37", default-features = false, features = ["tokio", "libz"] }
+rdkafka = { version = "0.40", default-features = false, features = ["tokio", "libz"] }
 tonic = "0.14"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
