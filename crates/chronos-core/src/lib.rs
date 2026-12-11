@@ -1,0 +1,24 @@
+//! Core traits and building blocks for **Chronos** — an Event-Driven Architecture,
+//! CQRS, Event Sourcing, and Saga framework for Rust microservices.
+
+pub mod aggregate;
+pub mod error;
+pub mod event;
+pub mod handler;
+pub mod memory;
+pub mod projection;
+pub mod store;
+
+/// Convenient re-exports of the most commonly used Chronos types and traits.
+pub mod prelude {
+    pub use crate::aggregate::{Aggregate, CommandOutcome};
+    pub use crate::error::ChronosError;
+    pub use crate::event::{DomainEvent, IntegrationEvent, Metadata, NoExternalEvent};
+    pub use crate::handler::{CommandHandler, CompactionPolicy, ExecutionResult};
+    pub use crate::memory::{InMemoryCheckpointStore, InMemoryEventStore, InMemoryReadStore};
+    pub use crate::projection::{CheckpointStore, Projection, ProjectionRunner};
+    pub use crate::store::{
+        AppendResult, CompactionResult, EventStore, ExpectedVersion, LoadedStream, NewEvent,
+        NewOutboxMessage,
+    };
+}

@@ -1,0 +1,425 @@
+//! Thread-safe in-memory implementations of [`EventStore`], [`CheckpointStore`],
+//! and a generic [`InMemoryReadStore`] for Zero-Extra-DB Read Mode and fast tests.
+
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
+
+use async_trait::async_trait;
+use chronos_proto::now_timestamp;
+use chronos_proto::v1::{EventEnvelope, OutboxEnvelope, SnapshotRecord};
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+use crate::error::ChronosError;
+use crate::projection::CheckpointStore;
+use crate::store::{
+    AppendResult, CompactionResult, EventStore, ExpectedVersion, LoadedStream, NewEvent,
+    NewOutboxMessage,
+};
+
+type StreamKey = (String, String);
+
+#[derive(Default)]
+struct StoreInner {
+    /// Monotonically increasing global sequence number (1-based).
+    global_sequence: u64,
+    /// All events keyed by their `global_sequence` for ordered projection tailing.
+    global_log: BTreeMap<u64, EventEnvelope>,
+    /// Per-aggregate list of `global_sequence` keys currently in `global_log`.
+    streams: HashMap<StreamKey, Vec<u64>>,
+    /// Current head version per aggregate (preserved even across compaction).
+    versions: HashMap<StreamKey, u64>,
+    /// Latest point-in-time snapshot per aggregate.
+    snapshots: HashMap<StreamKey, SnapshotRecord>,
+    /// Transactional outbox entries awaiting broker publication.
+    outbox: Vec<(OutboxEnvelope, bool)>,
+}
+
+/// Thread-safe, in-memory [`EventStore`] supporting optimistic concurrency,
+/// Transactional Outbox, snapshots, and safe stream compaction.
+#[derive(Default)]
+pub struct InMemoryEventStore {
+    inner: RwLock<StoreInner>,
+}
+
+impl InMemoryEventStore {
+    /// Creates an empty in-memory event store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the number of events currently stored for a given aggregate stream.
+    /// Useful in tests and diagnostics to verify compaction reduced event count to 1.
+    pub async fn stream_event_count(&self, aggregate_type: &str, aggregate_id: &str) -> usize {
+        let guard = self.inner.read().await;
+        guard
+            .streams
+            .get(&(aggregate_type.to_owned(), aggregate_id.to_owned()))
+            .map_or(0, Vec::len)
+    }
+}
+
+#[async_trait]
+impl EventStore for InMemoryEventStore {
+    async fn load_stream(
+        &self,
+        aggregate_type: &str,
+        aggregate_id: &str,
+    ) -> Result<LoadedStream, ChronosError> {
+        let key = (aggregate_type.to_owned(), aggregate_id.to_owned());
+        let guard = self.inner.read().await;
+
+        let current_version = guard.versions.get(&key).copied().unwrap_or(0);
+        let snapshot = guard.snapshots.get(&key).cloned();
+        let snapshot_version = snapshot.as_ref().map_or(0, |s| s.version);
+
+        let events = guard
+            .streams
+            .get(&key)
+            .map(|seqs| {
+                seqs.iter()
+                    .filter_map(|seq| guard.global_log.get(seq))
+                    .filter(|env| env.aggregate_version > snapshot_version)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(LoadedStream {
+            snapshot,
+            events,
+            current_version,
+        })
+    }
+
+    async fn append(
+        &self,
+        aggregate_type: &str,
+        aggregate_id: &str,
+        expected_version: ExpectedVersion,
+        events: Vec<NewEvent>,
+        outbox: Vec<NewOutboxMessage>,
+    ) -> Result<AppendResult, ChronosError> {
+        let key = (aggregate_type.to_owned(), aggregate_id.to_owned());
+        let mut guard = self.inner.write().await;
+
+        let actual_version = guard.versions.get(&key).copied().unwrap_or(0);
+        match expected_version {
+            ExpectedVersion::NoStream if actual_version != 0 => {
+                return Err(ChronosError::ConcurrencyConflict {
+                    aggregate_type: aggregate_type.to_owned(),
+                    aggregate_id: aggregate_id.to_owned(),
+                    expected: 0,
+                    actual: actual_version,
+                });
+            }
+            ExpectedVersion::Exact(expected) if actual_version != expected => {
+                return Err(ChronosError::ConcurrencyConflict {
+                    aggregate_type: aggregate_type.to_owned(),
+                    aggregate_id: aggregate_id.to_owned(),
+                    expected,
+                    actual: actual_version,
+                });
+            }
+            ExpectedVersion::Any | ExpectedVersion::NoStream | ExpectedVersion::Exact(_) => {}
+        }
+
+        let mut next_version = actual_version;
+        let mut recorded_events = Vec::with_capacity(events.len());
+        let mut appended_seqs = Vec::with_capacity(events.len());
+
+        for new_event in events {
+            next_version += 1;
+            guard.global_sequence += 1;
+            let global_seq = guard.global_sequence;
+
+            let envelope = EventEnvelope {
+                event_id: Uuid::now_v7().to_string(),
+                aggregate_type: aggregate_type.to_owned(),
+                aggregate_id: aggregate_id.to_owned(),
+                aggregate_version: next_version,
+                global_sequence: global_seq,
+                event_type: new_event.event_type,
+                schema_version: new_event.schema_version,
+                payload: new_event.payload.to_vec(),
+                is_compacted: false,
+                occurred_at: Some(now_timestamp()),
+                metadata: Some(new_event.metadata.into()),
+            };
+
+            guard.global_log.insert(global_seq, envelope.clone());
+            appended_seqs.push(global_seq);
+            recorded_events.push(envelope);
+        }
+
+        guard.streams.entry(key.clone()).or_default().extend(appended_seqs);
+        guard.versions.insert(key, next_version);
+
+        let mut queued_outbox = Vec::with_capacity(outbox.len());
+        for msg in outbox {
+            let envelope = OutboxEnvelope {
+                message_id: Uuid::now_v7().to_string(),
+                topic: msg.topic,
+                partition_key: msg.partition_key,
+                event_type: msg.event_type,
+                payload: msg.payload.to_vec(),
+                created_at: Some(now_timestamp()),
+                metadata: Some(msg.metadata.into()),
+            };
+            guard.outbox.push((envelope.clone(), false));
+            queued_outbox.push(envelope);
+        }
+
+        Ok(AppendResult {
+            new_version: next_version,
+            recorded_events,
+            queued_outbox,
+        })
+    }
+
+    async fn read_all_from(
+        &self,
+        after_global_sequence: u64,
+        limit: usize,
+    ) -> Result<Vec<EventEnvelope>, ChronosError> {
+        let guard = self.inner.read().await;
+        let events = guard
+            .global_log
+            .range((after_global_sequence.saturating_add(1))..)
+            .take(limit)
+            .map(|(_, env)| env.clone())
+            .collect();
+        Ok(events)
+    }
+
+    async fn save_snapshot(&self, snapshot: SnapshotRecord) -> Result<(), ChronosError> {
+        let key = (
+            snapshot.aggregate_type.clone(),
+            snapshot.aggregate_id.clone(),
+        );
+        let mut guard = self.inner.write().await;
+        guard.snapshots.insert(key, snapshot);
+        Ok(())
+    }
+
+    async fn compact_stream(
+        &self,
+        snapshot: SnapshotRecord,
+        safe_up_to_global_sequence: Option<u64>,
+    ) -> Result<CompactionResult, ChronosError> {
+        let key = (
+            snapshot.aggregate_type.clone(),
+            snapshot.aggregate_id.clone(),
+        );
+        let mut guard = self.inner.write().await;
+
+        let seqs = guard.streams.get(&key).cloned().ok_or_else(|| {
+            ChronosError::NotFound {
+                aggregate_type: snapshot.aggregate_type.clone(),
+                aggregate_id: snapshot.aggregate_id.clone(),
+            }
+        })?;
+
+        let mut to_compact: Vec<u64> = Vec::new();
+        let mut remaining: Vec<u64> = Vec::new();
+        let mut max_compacted_seq: u64 = 0;
+
+        for seq in seqs {
+            if let Some(env) = guard.global_log.get(&seq) {
+                if env.aggregate_version <= snapshot.version {
+                    max_compacted_seq = max_compacted_seq.max(seq);
+                    to_compact.push(seq);
+                } else {
+                    remaining.push(seq);
+                }
+            }
+        }
+
+        if let Some(min_cp) = safe_up_to_global_sequence
+            && max_compacted_seq > min_cp
+        {
+            return Err(ChronosError::CompactionBlocked {
+                aggregate_id: snapshot.aggregate_id,
+                stream_max_sequence: max_compacted_seq,
+                min_projection_checkpoint: min_cp,
+            });
+        }
+
+        let events_compacted = to_compact.len();
+        for seq in to_compact {
+            guard.global_log.remove(&seq);
+        }
+
+        // Insert 1 compacted checkpoint record at `max_compacted_seq` so:
+        // - Already-caught-up projections (`checkpoint >= max_compacted_seq`) skip it.
+        // - Newly built/rebuilt projections (`checkpoint == 0`) see the final compacted state!
+        let checkpoint_seq = if max_compacted_seq > 0 {
+            max_compacted_seq
+        } else {
+            guard.global_sequence += 1;
+            guard.global_sequence
+        };
+
+        let compacted_envelope = EventEnvelope {
+            event_id: Uuid::now_v7().to_string(),
+            aggregate_type: snapshot.aggregate_type.clone(),
+            aggregate_id: snapshot.aggregate_id.clone(),
+            aggregate_version: snapshot.version,
+            global_sequence: checkpoint_seq,
+            event_type: snapshot.state_type.clone(),
+            schema_version: 1,
+            payload: snapshot.payload.clone(),
+            is_compacted: true,
+            occurred_at: snapshot.created_at,
+            metadata: None,
+        };
+
+        guard.global_log.insert(checkpoint_seq, compacted_envelope);
+
+        let mut new_stream_seqs = Vec::with_capacity(1 + remaining.len());
+        new_stream_seqs.push(checkpoint_seq);
+        new_stream_seqs.extend(remaining);
+        guard.streams.insert(key.clone(), new_stream_seqs);
+
+        let compacted_version = snapshot.version;
+        let aggregate_type = snapshot.aggregate_type.clone();
+        let aggregate_id = snapshot.aggregate_id.clone();
+        guard.snapshots.insert(key, snapshot);
+
+        Ok(CompactionResult {
+            aggregate_type,
+            aggregate_id,
+            compacted_version,
+            events_compacted,
+        })
+    }
+
+    async fn pending_outbox(&self, limit: usize) -> Result<Vec<OutboxEnvelope>, ChronosError> {
+        let guard = self.inner.read().await;
+        let pending = guard
+            .outbox
+            .iter()
+            .filter(|(_, published)| !published)
+            .take(limit)
+            .map(|(env, _)| env.clone())
+            .collect();
+        Ok(pending)
+    }
+
+    async fn mark_outbox_published(&self, message_ids: &[String]) -> Result<(), ChronosError> {
+        let mut guard = self.inner.write().await;
+        for (env, published) in &mut guard.outbox {
+            if message_ids.iter().any(|id| id == &env.message_id) {
+                *published = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Thread-safe in-memory [`CheckpointStore`].
+#[derive(Default)]
+pub struct InMemoryCheckpointStore {
+    checkpoints: RwLock<HashMap<String, u64>>,
+}
+
+impl InMemoryCheckpointStore {
+    /// Creates an empty checkpoint store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl CheckpointStore for InMemoryCheckpointStore {
+    async fn get_checkpoint(&self, projection_name: &str) -> Result<u64, ChronosError> {
+        let guard = self.checkpoints.read().await;
+        Ok(guard.get(projection_name).copied().unwrap_or(0))
+    }
+
+    async fn set_checkpoint(
+        &self,
+        projection_name: &str,
+        global_sequence: u64,
+    ) -> Result<(), ChronosError> {
+        let mut guard = self.checkpoints.write().await;
+        guard.insert(projection_name.to_owned(), global_sequence);
+        Ok(())
+    }
+
+    async fn register_projection(&self, projection_name: &str) -> Result<(), ChronosError> {
+        let mut guard = self.checkpoints.write().await;
+        guard.entry(projection_name.to_owned()).or_insert(0);
+        Ok(())
+    }
+
+    async fn min_checkpoint(&self) -> Result<Option<u64>, ChronosError> {
+        let guard = self.checkpoints.read().await;
+        Ok(guard.values().copied().min())
+    }
+}
+
+/// Generic thread-safe in-memory Read Model store for **Zero-Extra-DB mode**.
+///
+/// Projections can materialize read views directly into this store—no second
+/// database required—and warm up automatically on startup via [`crate::projection::ProjectionRunner`].
+pub struct InMemoryReadStore<K, V> {
+    data: RwLock<HashMap<K, V>>,
+}
+
+impl<K, V> Default for InMemoryReadStore<K, V> {
+    fn default() -> Self {
+        Self {
+            data: RwLock::new(HashMap::new()),
+        }
+    }
+}
+
+impl<K, V> InMemoryReadStore<K, V>
+where
+    K: Eq + Hash + Clone + Send + Sync,
+    V: Clone + Send + Sync,
+{
+    /// Creates an empty in-memory read store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inserts or replaces a projected view by key.
+    pub async fn upsert(&self, key: K, value: V) {
+        self.data.write().await.insert(key, value);
+    }
+
+    /// Fetches a cloned view by key.
+    pub async fn get(&self, key: &K) -> Option<V> {
+        self.data.read().await.get(key).cloned()
+    }
+
+    /// Mutates an existing view in-place if present, or inserts a default first.
+    pub async fn update_or_insert_with<F>(&self, key: K, default_fn: impl FnOnce() -> V, f: F)
+    where
+        F: FnOnce(&mut V),
+    {
+        let mut guard = self.data.write().await;
+        let entry = guard.entry(key).or_insert_with(default_fn);
+        f(entry);
+    }
+
+    /// Removes a view by key.
+    pub async fn remove(&self, key: &K) -> Option<V> {
+        self.data.write().await.remove(key)
+    }
+
+    /// Returns all currently materialized views.
+    pub async fn list(&self) -> Vec<V> {
+        self.data.read().await.values().cloned().collect()
+    }
+
+    /// Clears all materialized views (used during projection rebuilds).
+    pub async fn clear(&self) {
+        self.data.write().await.clear();
+    }
+}

@@ -1,0 +1,93 @@
+# Chronos Architecture
+
+Chronos is a modular **Event-Driven Architecture (EDA)**, **CQRS**, **Event Sourcing**, and **Saga** framework for Rust microservices, designed around **Protocol Buffers** as the single wire and storage contract.
+
+---
+
+## 1. End-to-End Microservice Data Flow
+
+```text
+  gRPC Command (Protobuf) ──► ┌──────────────────────────┐
+                              │  CommandHandler<A>       │
+                              │  1. load (snapshot+log)  │
+                              │  2. A::handle(&self,cmd) │
+                              └────────────┬─────────────┘
+                                           │ Internal + External Protobuf Events
+                                           ▼
+                   ┌──────────────────────────────────────────────┐
+                   │        WRITE DB (PostgreSQL, 1 ACID Tx)      │
+                   │  • events   (Protobuf BYTEA + version + seq) │
+                   │  • snapshots (Protobuf BYTEA + is_terminal)  │
+                   │  • outbox   (External Protobuf for Kafka)    │
+                   └──────────┬───────────────────────┬───────────┘
+                              │                       │
+        (1) Internal stream   │                       │ (2) Outbox Relay Worker
+            tail + checkpoint │                       │     (at-least-once)
+                              ▼                       ▼
+                 ┌────────────────────┐     ┌────────────────────┐
+                 │  ProjectionRunner  │     │  Kafka / Redpanda  │
+                 │  (Auto-calculated) │     │  (External Events) │
+                 └─────────┬──────────┘     └─────────┬──────────┘
+                           │                          │
+                           ▼                          ▼
+                 ┌────────────────────┐     ┌────────────────────┐
+                 │  READ MODEL        │     │  Other Services &  │
+                 │  • Dedicated DB #2 │     │  Saga Orchestrator │
+                 │  • OR In-Memory    │     │  (gRPC + Kafka)    │
+                 └────────────────────┘     └────────────────────┘
+                           ▲
+  gRPC Query (Protobuf) ───┘  (or direct on-demand CommandHandler::load())
+```
+
+---
+
+## 2. Core Design Principles
+
+### 2.1 Protobuf Everywhere (`chronos-proto`)
+One schema toolchain (`prost` + `tonic`) powers:
+- **Write DB Event Store**: Internal domain events stored as `EventEnvelope` (`payload: bytes`, `event_type`, `schema_version`, `is_compacted`, `EventMetadata`).
+- **Snapshots & Compaction**: Aggregate state serialized as `SnapshotRecord` / compacted `EventEnvelope`.
+- **External Messaging**: Integration events wrapped in `OutboxEnvelope` (`topic`, `partition_key`, `event_type`, `payload`, `EventMetadata`) and published to Kafka.
+- **Service-to-Service RPC**: Synchronous commands and queries over `tonic` gRPC.
+
+### 2.2 Internal Domain Events vs. External Integration Events
+- **Internal (`DomainEvent`)**: Fine-grained state transitions private to one microservice. They drive aggregate replay and automatic projections.
+- **External (`IntegrationEvent`)**: Explicit, versioned contracts for other microservices. Written into the **Transactional Outbox** in the **same database transaction** as internal events—eliminating the dual-write problem between DB and Kafka.
+
+### 2.3 Event Replay, Snapshots & Safe Terminal Compaction
+Loading an aggregate replays events from the latest snapshot or compacted checkpoint forward. Chronos supports two optimization strategies:
+1. **Non-Destructive Snapshots (`SnapshotEvery(N)`)**: Periodically saves a Protobuf `SnapshotRecord` at version `N` while preserving full event history.
+2. **Terminal / Explicit Stream Compaction (`CompactOnTerminal` / `compact()`)**:
+   - When an aggregate reaches a final state (`aggregate.is_terminal() == true`), Chronos collapses events `1..=N` into **one single compacted checkpoint message** (`is_compacted = true`) at `global_sequence = max_seq`.
+   - **Projection Safety Guard**: Before pruning old events, Chronos queries `CheckpointStore::min_checkpoint()`. If any registered projection has not yet processed up to `max_seq`, compaction is safely deferred (saving a non-destructive snapshot in the meantime) so no Read Model loses events.
+   - **Full Rebuild Compatibility**: Because 1 compacted `EventEnvelope` remains in the global log with `is_compacted = true`, already-caught-up projections skip it, while newly added or rebuilt projections receive it via `Projection::handle_compacted_state` and reconstruct the final read view in 1 step.
+
+### 2.4 Dual-Mode Read Models (CQRS)
+Projections implement one trait (`Projection`) and run in either mode without changing domain code:
+- **Dedicated Read DB Mode (DB #2)**: Projections materialize query-optimized views and checkpoints into a separate database (e.g., PostgreSQL #2, MongoDB, or Redis). Supports full wipe-and-replay via `ProjectionRunner::rebuild()`.
+- **Zero-Extra-DB Mode**:
+  - **In-Memory Projections**: Materialize views into `InMemoryReadStore` and warm up automatically from the Write DB on startup.
+  - **On-Demand Replay**: Load any aggregate directly by ID via `CommandHandler::load()` (reads 1 compacted/snapshot message + any trailing events).
+
+### 2.5 Optimistic Concurrency & Idempotency
+- **Write Side**: Every `EventStore::append()` enforces `ExpectedVersion` (`NoStream`, `Exact(v)`, or `Any`). Concurrent writers on the same aggregate fail fast with `ChronosError::ConcurrencyConflict`.
+- **Consumer Side (Phase 3)**: Kafka consumers track processed `message_id`s in an **Inbox** table for idempotent at-least-once processing, with retries and Dead Letter Queue (DLQ) routing.
+
+### 2.6 Sagas & Distributed Tracing (Phase 4)
+- **Correlation Propagation**: `EventMetadata` carries `correlation_id`, `causation_id`, and W3C `traceparent` across gRPC interceptors, Write DB events, Outbox messages, and Kafka headers.
+- **Stateful Sagas**: Modeled as event-sourced state machines persisted in the Write DB, orchestrating multi-service steps (via gRPC or Kafka) with automatic compensating actions on failure or timeout.
+
+---
+
+## 3. Workspace Crate Map
+
+| Crate | Status | Responsibility |
+| :--- | :--- | :--- |
+| `chronos-proto` | Implemented | Shared `.proto` contracts (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`) & `prost` helpers |
+| `chronos-core` | Implemented | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`), `CommandHandler`, `ProjectionRunner`, and in-memory engine |
+| `chronos-store-pg` | Planned (Phase 2) | PostgreSQL Write DB (`sqlx` migrations, ACID event+outbox append, snapshots, safe compaction) + Read DB adapter |
+| `chronos-read-store` | Planned (Phase 2) | Additional Read DB #2 adapters (e.g. PostgreSQL #2 / MongoDB / Redis) |
+| `chronos-broker-kafka` | Planned (Phase 3) | Outbox Relay worker, Kafka producer/consumer (`rdkafka`), Inbox idempotency, retries & DLQ |
+| `chronos-grpc` | Planned (Phase 4) | `tonic` gRPC server/client interceptors for `Metadata` & OpenTelemetry trace propagation |
+| `chronos-saga` | Planned (Phase 4) | Stateful Saga orchestrator engine with compensation steps & step timeouts |
+| `examples/ecommerce-saga` | Planned (Phase 5) | Runnable 3-microservice demo (`order`, `inventory`, `payment`) with `docker-compose.yml` |

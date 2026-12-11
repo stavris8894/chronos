@@ -1,0 +1,138 @@
+//! Write-side Event Store, Transactional Outbox, and Stream Compaction traits.
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use chronos_proto::v1::{EventEnvelope, OutboxEnvelope, SnapshotRecord};
+
+use crate::error::ChronosError;
+use crate::event::Metadata;
+
+/// Optimistic concurrency precondition when appending events to a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedVersion {
+    /// Disable concurrency checks (use sparingly).
+    Any,
+    /// The aggregate stream must not exist yet (version 0).
+    NoStream,
+    /// The aggregate stream must currently be at this exact version.
+    Exact(u64),
+}
+
+/// Unpersisted internal domain event waiting to be written to the [`EventStore`].
+#[derive(Debug, Clone)]
+pub struct NewEvent {
+    /// Fully qualified Protobuf event type name.
+    pub event_type: String,
+    /// Schema version for event evolution.
+    pub schema_version: u32,
+    /// Serialized Protobuf payload bytes.
+    pub payload: Bytes,
+    /// Cross-cutting correlation/causation/trace metadata.
+    pub metadata: Metadata,
+}
+
+/// Unpersisted external integration event to be stored atomically in the Outbox.
+#[derive(Debug, Clone)]
+pub struct NewOutboxMessage {
+    /// Target Kafka/MQ topic name.
+    pub topic: String,
+    /// Partition key (usually `aggregate_id`) to guarantee ordering per entity.
+    pub partition_key: String,
+    /// Fully qualified Protobuf integration event type name.
+    pub event_type: String,
+    /// Serialized Protobuf payload bytes.
+    pub payload: Bytes,
+    /// Cross-cutting metadata propagated into Kafka headers.
+    pub metadata: Metadata,
+}
+
+/// Result of loading an aggregate stream for replay.
+#[derive(Debug, Clone, Default)]
+pub struct LoadedStream {
+    /// Latest point-in-time snapshot (if one exists).
+    pub snapshot: Option<SnapshotRecord>,
+    /// Events occurring after `snapshot.version` (or from version 1 if no snapshot exists).
+    /// If the stream was compacted into a single checkpoint message, that message has
+    /// `is_compacted = true`.
+    pub events: Vec<EventEnvelope>,
+    /// Current head version of the aggregate stream (`0` if the stream does not exist).
+    pub current_version: u64,
+}
+
+/// Result returned after atomically appending events and outbox messages.
+#[derive(Debug, Clone)]
+pub struct AppendResult {
+    /// The aggregate's new head version after appending.
+    pub new_version: u64,
+    /// The newly recorded internal event envelopes (with assigned IDs and global sequences).
+    pub recorded_events: Vec<EventEnvelope>,
+    /// The newly queued outbox messages.
+    pub queued_outbox: Vec<OutboxEnvelope>,
+}
+
+/// Summary of a stream compaction operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionResult {
+    /// Aggregate type that was compacted.
+    pub aggregate_type: String,
+    /// Aggregate instance that was compacted.
+    pub aggregate_id: String,
+    /// Aggregate version represented by the compacted checkpoint message.
+    pub compacted_version: u64,
+    /// Number of historical events replaced by the single compacted checkpoint.
+    pub events_compacted: usize,
+}
+
+/// Persistent Write-DB abstraction supporting Event Sourcing, Transactional Outbox,
+/// Snapshots, and Safe Stream Compaction.
+#[async_trait]
+pub trait EventStore: Send + Sync {
+    /// Loads the latest snapshot (if any) and all subsequent events for an aggregate.
+    async fn load_stream(
+        &self,
+        aggregate_type: &str,
+        aggregate_id: &str,
+    ) -> Result<LoadedStream, ChronosError>;
+
+    /// Atomically appends internal domain events AND external outbox messages in a
+    /// single transaction, enforcing [`ExpectedVersion`] optimistic concurrency.
+    async fn append(
+        &self,
+        aggregate_type: &str,
+        aggregate_id: &str,
+        expected_version: ExpectedVersion,
+        events: Vec<NewEvent>,
+        outbox: Vec<NewOutboxMessage>,
+    ) -> Result<AppendResult, ChronosError>;
+
+    /// Reads internal events across all aggregates strictly after `after_global_sequence`.
+    ///
+    /// Used by automatic projections (both Read-DB and In-Memory modes) to stay in sync.
+    async fn read_all_from(
+        &self,
+        after_global_sequence: u64,
+        limit: usize,
+    ) -> Result<Vec<EventEnvelope>, ChronosError>;
+
+    /// Persists a non-destructive Protobuf snapshot without deleting historical events.
+    async fn save_snapshot(&self, snapshot: SnapshotRecord) -> Result<(), ChronosError>;
+
+    /// Compacts all events `<= snapshot.version` for an aggregate into **one single
+    /// compacted checkpoint message** (`is_compacted = true`) and updates its snapshot.
+    ///
+    /// If `safe_up_to_global_sequence` is `Some(min_cp)`, compaction refuses to run and
+    /// returns [`ChronosError::CompactionBlocked`] if any event being compacted has a
+    /// `global_sequence > min_cp` (preventing unread events from disappearing before
+    /// Read-DB projections process them).
+    async fn compact_stream(
+        &self,
+        snapshot: SnapshotRecord,
+        safe_up_to_global_sequence: Option<u64>,
+    ) -> Result<CompactionResult, ChronosError>;
+
+    /// Fetches unpublished messages from the Transactional Outbox for the Kafka relay.
+    async fn pending_outbox(&self, limit: usize) -> Result<Vec<OutboxEnvelope>, ChronosError>;
+
+    /// Marks outbox messages as published after the broker acknowledges them.
+    async fn mark_outbox_published(&self, message_ids: &[String]) -> Result<(), ChronosError>;
+}

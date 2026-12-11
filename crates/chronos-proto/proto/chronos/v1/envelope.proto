@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package chronos.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Cross-cutting tracing & routing metadata carried across gRPC, Write DB, and Kafka.
+message EventMetadata {
+  // Groups an entire business workflow or Saga across multiple microservices.
+  string correlation_id = 1;
+  // The ID of the command or upstream event that directly triggered this event.
+  string causation_id = 2;
+  // W3C Trace Context header (`traceparent`) for OpenTelemetry propagation.
+  string traceparent = 3;
+  // Extensible application-level headers (e.g. tenant_id, actor_id).
+  map<string, string> headers = 4;
+}
+
+// Stored representation of an internal domain event in the Write DB.
+message EventEnvelope {
+  // Unique time-ordered event identifier (UUIDv7).
+  string event_id = 1;
+  // Logical aggregate kind, e.g. "order".
+  string aggregate_type = 2;
+  // Unique identifier of the aggregate instance, e.g. "ord_123".
+  string aggregate_id = 3;
+  // 1-based version within this aggregate's stream (used for optimistic concurrency).
+  uint64 aggregate_version = 4;
+  // Monotonically increasing sequence across the service's write store (used by projections).
+  uint64 global_sequence = 5;
+  // Fully qualified event type identifier, e.g. "ecommerce.order.v1.OrderCreated".
+  string event_type = 6;
+  // Schema version for explicit event evolution / upcasting.
+  uint32 schema_version = 7;
+  // Serialized Protobuf bytes of the domain event (or compacted state when `is_compacted` is true).
+  bytes payload = 8;
+  // True if this record is a compacted checkpoint replacing all earlier events <= aggregate_version.
+  bool is_compacted = 9;
+  // UTC timestamp when the event was recorded.
+  google.protobuf.Timestamp occurred_at = 10;
+  // Distributed tracing and correlation metadata.
+  EventMetadata metadata = 11;
+}
+
+// Point-in-time Protobuf snapshot of an aggregate's state.
+message SnapshotRecord {
+  string aggregate_type = 1;
+  string aggregate_id = 2;
+  uint64 version = 3;
+  string state_type = 4;
+  bytes payload = 5;
+  bool is_terminal = 6;
+  google.protobuf.Timestamp created_at = 7;
+}
+
+// External integration event queued in the Transactional Outbox and published to Kafka/MQ.
+message OutboxEnvelope {
+  string message_id = 1;
+  // Target broker topic, e.g. "orders.events.v1".
+  string topic = 2;
+  // Partition key (typically aggregate_id) to guarantee ordering per entity.
+  string partition_key = 3;
+  // Fully qualified integration event type, e.g. "ecommerce.integration.v1.OrderPlaced".
+  string event_type = 4;
+  // Serialized Protobuf bytes of the external integration event.
+  bytes payload = 5;
+  google.protobuf.Timestamp created_at = 6;
+  EventMetadata metadata = 7;
+}
