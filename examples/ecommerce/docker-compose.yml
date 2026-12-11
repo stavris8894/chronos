@@ -1,6 +1,8 @@
 # Chronos E-Commerce Microservices Overlay (Strict Database-per-Service)
 #
-# Composed with the root infrastructure `docker-compose.yml`:
+# Composed with the root infrastructure `docker-compose.yml` (which also runs the
+# standalone dynamic Chronos Flow Inspector at http://localhost:3000 and Jaeger at
+# http://localhost:16686):
 #   docker compose -f docker-compose.yml -f examples/ecommerce/docker-compose.yml up -d --build
 #
 # Database ownership (zero shared databases):
@@ -8,7 +10,6 @@
 # - payment-svc      -> payment_db
 # - order-svc        -> order_write_db + order_read_db (CQRS)
 # - notification-svc -> notification_db
-# - flow-inspector   -> NO database access (communicates exclusively over gRPC & Kafka)
 
 services:
   inventory-svc:
@@ -22,7 +23,7 @@ services:
     environment:
       INVENTORY_ADDR: "0.0.0.0:50051"
       INVENTORY_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/inventory_db"
-      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      FLOW_INSPECTOR_URL: "http://chronos-inspector:3000"
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
     ports:
@@ -40,7 +41,7 @@ services:
       PAYMENT_ADDR: "0.0.0.0:50052"
       PAYMENT_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/payment_db"
       PAYMENT_LIMIT_CENTS: "50000"
-      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      FLOW_INSPECTOR_URL: "http://chronos-inspector:3000"
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
     ports:
@@ -67,7 +68,7 @@ services:
       ORDER_WRITE_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/order_write_db"
       ORDER_READ_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/order_read_db"
       CHRONOS_KAFKA_BROKERS: "redpanda:9092"
-      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      FLOW_INSPECTOR_URL: "http://chronos-inspector:3000"
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
     ports:
@@ -87,30 +88,6 @@ services:
       NOTIFICATION_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/notification_db"
       CHRONOS_KAFKA_BROKERS: "redpanda:9092"
       NOTIFICATION_GROUP_ID: "notification-svc"
-      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      FLOW_INSPECTOR_URL: "http://chronos-inspector:3000"
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
-
-  # Interactive Flow Inspector Web UI (`http://localhost:3000`) — ZERO direct DB access!
-  flow-inspector:
-    build:
-      context: .
-      dockerfile: examples/ecommerce/flow-inspector/Dockerfile
-    container_name: chronos-flow-inspector
-    depends_on:
-      redpanda:
-        condition: service_healthy
-      inventory-svc:
-        condition: service_started
-      order-svc:
-        condition: service_started
-    environment:
-      UI_BIND_HOST: "0.0.0.0"
-      CHRONOS_UI_PORT: "3000"
-      INVENTORY_URL: "http://inventory-svc:50051"
-      ORDER_URL: "http://order-svc:50053"
-      CHRONOS_KAFKA_BROKERS: "redpanda:9092"
-      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
-      RUST_LOG: "info"
-    ports:
-      - "3000:3000"

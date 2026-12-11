@@ -14,13 +14,13 @@ pub mod consumer;
 pub mod headers;
 pub mod publisher;
 
-pub use consumer::{KafkaConsumerConfig, KafkaConsumerWorker};
+pub use consumer::{KafkaConsumerConfig, KafkaConsumerWorker, StartOffset};
 pub use headers::{CLOUDEVENTS_PROTOBUF_CONTENT_TYPE, build_cloudevent_headers, build_dlq_headers};
 pub use publisher::{KafkaPublisher, KafkaPublisherConfig};
 
 /// Convenient re-exports for the Kafka / Redpanda broker adapter.
 pub mod prelude {
-    pub use crate::consumer::{KafkaConsumerConfig, KafkaConsumerWorker};
+    pub use crate::consumer::{KafkaConsumerConfig, KafkaConsumerWorker, StartOffset};
     pub use crate::headers::{
         CLOUDEVENTS_PROTOBUF_CONTENT_TYPE, build_cloudevent_headers, build_dlq_headers,
     };

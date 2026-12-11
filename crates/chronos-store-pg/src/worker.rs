@@ -14,6 +14,7 @@ use tracing::{debug, info, warn};
 
 use crate::convert::map_sqlx_err;
 use crate::event_store::{DEFAULT_NOTIFY_CHANNEL, PgEventStore};
+use crate::leader::PgLeaderElection;
 
 /// Configuration for [`PgProjectionWorker`].
 #[derive(Debug, Clone)]
@@ -27,6 +28,13 @@ pub struct PgProjectionWorkerConfig {
     pub poll_interval: Duration,
     /// Backoff delay after transient listener or projection errors.
     pub error_backoff: Duration,
+    /// Optional PostgreSQL advisory lock name enabling single-leader execution
+    /// across multiple identical pods via [`PgLeaderElection`].
+    ///
+    /// Recommended when projecting into a shared **Dedicated Read DB #2**; leave
+    /// `None` for per-pod **Zero-Extra-DB** (`InMemoryReadStore`) caches so every
+    /// pod keeps its own in-memory read model warm.
+    pub leader_lock_name: Option<String>,
 }
 
 impl Default for PgProjectionWorkerConfig {
@@ -36,7 +44,18 @@ impl Default for PgProjectionWorkerConfig {
             batch_size: 100,
             poll_interval: Duration::from_secs(2),
             error_backoff: Duration::from_millis(500),
+            leader_lock_name: None,
         }
+    }
+}
+
+impl PgProjectionWorkerConfig {
+    /// Enables PostgreSQL advisory-lock leader election so only one pod projects
+    /// into a shared Read DB at a time, with automatic failover if the leader stops.
+    #[must_use]
+    pub fn with_leader_election(mut self, lock_name: impl Into<String>) -> Self {
+        self.leader_lock_name = Some(lock_name.into());
+        self
     }
 }
 
@@ -87,7 +106,21 @@ where
 
     /// Runs the `LISTEN/NOTIFY` + polling fallback loop until `shutdown` sends `true`
     /// (or the sender is dropped).
-    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), ChronosError> {
+    ///
+    /// If [`PgProjectionWorkerConfig::leader_lock_name`] is set, only the pod
+    /// holding the PostgreSQL advisory lock runs the projection loop while other
+    /// replicas remain in standby with automatic failover.
+    pub async fn run(&self, shutdown: watch::Receiver<bool>) -> Result<(), ChronosError> {
+        if let Some(lock_name) = &self.config.leader_lock_name {
+            let election = PgLeaderElection::new(self.write_pool.clone(), lock_name);
+            return election
+                .run_as_leader(shutdown, |rx| self.run_loop(rx))
+                .await;
+        }
+        self.run_loop(shutdown).await
+    }
+
+    async fn run_loop(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), ChronosError> {
         let mut listener = PgListener::connect_with(&self.write_pool)
             .await
             .map_err(map_sqlx_err("connect PgListener"))?;

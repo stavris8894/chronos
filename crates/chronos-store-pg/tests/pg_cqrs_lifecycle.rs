@@ -1013,3 +1013,62 @@ async fn pg_write_side_idempotency_and_read_view_sequence_guard() {
             .expect("newer upsert_at applied")
     );
 }
+
+#[tokio::test]
+#[ignore = "requires running PostgreSQL Write DB & Read DB #2 (`docker compose up -d`)"]
+async fn pg_leader_election_single_leader_failover_and_pruning() {
+    let _guard = LIVE_DB_LOCK.lock().await;
+    let (write_store, _, _) = connect_and_reset_dbs().await;
+    let pool = write_store.pool().clone();
+
+    let lock_name = "test:order-svc:outbox-relay";
+    let pod_a = PgLeaderElection::new(pool.clone(), lock_name);
+    let pod_b = PgLeaderElection::new(pool.clone(), lock_name);
+
+    // 1. Pod A acquires leadership; Pod B must observe `None` (standby).
+    let mut lease_a = pod_a
+        .try_acquire()
+        .await
+        .expect("pod_a try_acquire")
+        .expect("pod_a should become leader");
+    assert!(lease_a.is_alive().await);
+
+    let attempt_b = pod_b.try_acquire().await.expect("pod_b try_acquire");
+    assert!(
+        attempt_b.is_none(),
+        "second pod must stay standby while leader holds advisory lock"
+    );
+
+    // 2. When Pod A releases leadership, Pod B immediately takes over.
+    lease_a.release().await.expect("pod_a release");
+    let lease_b = pod_b
+        .try_acquire()
+        .await
+        .expect("pod_b try_acquire after failover")
+        .expect("pod_b must acquire leadership immediately after failover");
+    lease_b.release().await.expect("pod_b release");
+
+    // 3. Verify retention pruning helpers execute cleanly on live PostgreSQL.
+    let inbox = PgInboxStore::new(pool);
+    inbox
+        .mark_processed("prune-group", "msg-1")
+        .await
+        .expect("mark inbox");
+    let pruned_inbox = inbox
+        .prune_processed(Duration::ZERO)
+        .await
+        .expect("prune inbox");
+    assert_eq!(pruned_inbox, 1);
+
+    let pruned_outbox = write_store
+        .prune_published_outbox(Duration::ZERO)
+        .await
+        .expect("prune outbox");
+    assert_eq!(pruned_outbox, 0);
+
+    let pruned_idem = write_store
+        .prune_idempotency_records(Duration::ZERO)
+        .await
+        .expect("prune idempotency");
+    assert_eq!(pruned_idem, 0);
+}

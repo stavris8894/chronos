@@ -1,0 +1,31 @@
+[package]
+name = "bank-account-quickstart"
+description = "Minimal single-service Chronos Quickstart — Event Sourcing, SnapshotEvery(5), Idempotency, Zero-Extra-DB CQRS (InMemoryReadStore), and Axum REST API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+chronos-core.workspace = true
+chronos-proto.workspace = true
+chronos-store-pg.workspace = true
+
+async-trait.workspace = true
+axum.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true

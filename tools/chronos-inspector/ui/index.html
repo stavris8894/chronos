@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chronos Flow Inspector</title>
+  <link rel="stylesheet" href="/styles/tokens.css" />
+  <link rel="stylesheet" href="/styles/layout.css" />
+  <link rel="stylesheet" href="/styles/components.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <h1>Chronos Flow Inspector</h1>
+      <span class="badge badge-live" id="sse-status">Connecting...</span>
+    </div>
+    <div class="topbar-meta">
+      <span class="meta-pill" id="kafka-status">Kafka: —</span>
+      <span class="meta-pill" id="counts-pill">0 services · 0 topics · 0 traces</span>
+      <button type="button" class="btn btn-secondary" id="btn-refresh">Refresh</button>
+      <button type="button" class="btn btn-danger" id="btn-clear">Clear</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="panel topology-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Dynamic Service &amp; Topic Topology</h2>
+          <p class="panel-subtitle">Auto-discovered from live Kafka CloudEvents, Chronos flows, and OTLP traces</p>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><i class="dot dot-client"></i>Client</span>
+          <span class="legend-item"><i class="dot dot-service"></i>Service</span>
+          <span class="legend-item"><i class="dot dot-broker"></i>Kafka / Topic</span>
+          <span class="legend-item"><i class="dot dot-database"></i>Database</span>
+        </div>
+      </div>
+      <div class="topology-canvas" id="topology-container">
+        <div class="empty-state">Waiting for traffic on <code>POST /api/telemetry/ingest</code>, <code>POST /v1/traces</code>, or Kafka topics...</div>
+      </div>
+    </section>
+
+    <section class="panel inspector-panel">
+      <div class="panel-header">
+        <h2>Payload &amp; Trace Inspector</h2>
+        <span class="panel-subtitle" id="inspector-meta">Click any hop, edge, or CloudEvent</span>
+      </div>
+      <div class="inspector-body" id="inspector-body">
+        <div class="empty-state">Select a message, trace hop, or CloudEvent to inspect its W3C <code>traceparent</code>, headers, and payload.</div>
+      </div>
+    </section>
+
+    <section class="panel sequence-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Distributed Sequence Diagram</h2>
+          <p class="panel-subtitle">Dynamic lifelines per trace / correlation ID</p>
+        </div>
+        <div class="controls-inline">
+          <label for="trace-select" class="sr-only">Filter by trace</label>
+          <select id="trace-select" class="select-input">
+            <option value="all">All Recent Traces</option>
+          </select>
+        </div>
+      </div>
+      <div class="sequence-canvas" id="sequence-container">
+        <div class="empty-state">No trace hops captured yet.</div>
+      </div>
+    </section>
+
+    <section class="panel tables-panel">
+      <div class="panel-header">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab active" data-tab="cloudevents" role="tab" aria-selected="true">
+            Kafka CloudEvents (<span id="ce-count">0</span>)
+          </button>
+          <button type="button" class="tab" data-tab="topics" role="tab" aria-selected="false">
+            Discovered Topics (<span id="topics-count">0</span>)
+          </button>
+          <button type="button" class="tab" data-tab="messages" role="tab" aria-selected="false">
+            All Trace Hops (<span id="msg-count">0</span>)
+          </button>
+        </div>
+        <div class="controls-inline">
+          <label for="topic-filter" class="sr-only">Filter by topic</label>
+          <select id="topic-filter" class="select-input">
+            <option value="all">All Topics</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="tab-pane active" id="pane-cloudevents">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Topic</th>
+                <th>Partition / Offset</th>
+                <th>Key</th>
+                <th>CloudEvent Type</th>
+                <th>Source</th>
+                <th>Correlation</th>
+              </tr>
+            </thead>
+            <tbody id="ce-tbody">
+              <tr><td colspan="7" class="empty-state">No Kafka CloudEvents observed yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tab-pane" id="pane-topics">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Topic Name</th>
+                <th>Partitions</th>
+                <th>Status</th>
+                <th>Observed Messages</th>
+              </tr>
+            </thead>
+            <tbody id="topics-tbody">
+              <tr><td colspan="4" class="empty-state">No Kafka topics discovered yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tab-pane" id="pane-messages">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Correlation / Trace</th>
+                <th>Route</th>
+                <th>Protocol</th>
+                <th>Summary</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody id="msg-tbody">
+              <tr><td colspan="6" class="empty-state">No trace hops captured yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

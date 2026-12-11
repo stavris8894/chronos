@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1.7
+
+FROM rust:1.89-bookworm AS builder
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    protobuf-compiler \
+    libprotobuf-dev \
+    pkg-config \
+    cmake \
+    zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY tools ./tools
+COPY examples ./examples
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release -p chronos-inspector && \
+    mkdir -p /app/out && \
+    cp /app/target/release/chronos-inspector /app/out/chronos-inspector
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /home/chronos
+COPY --from=builder /app/out/chronos-inspector /usr/local/bin/chronos-inspector
+
+ENV CHRONOS_INSPECTOR_BIND=0.0.0.0:3000
+EXPOSE 3000
+
+ENTRYPOINT ["/usr/local/bin/chronos-inspector"]

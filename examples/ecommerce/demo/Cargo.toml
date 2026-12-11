@@ -1,0 +1,30 @@
+[package]
+name = "ecommerce-demo"
+description = "Lightweight CLI demo and 4-microservice E2E integration test suite for the Chronos E-Commerce example"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+chronos-core.workspace = true
+chronos-grpc.workspace = true
+chronos-proto.workspace = true
+
+ecommerce-contracts = { path = "../contracts" }
+inventory-svc = { path = "../services/inventory-svc" }
+payment-svc = { path = "../services/payment-svc" }
+order-svc = { path = "../services/order-svc" }
+
+tokio.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+notification-svc = { path = "../services/notification-svc" }

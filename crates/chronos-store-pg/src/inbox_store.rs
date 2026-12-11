@@ -1,6 +1,8 @@
 //! PostgreSQL [`InboxStore`] implementation for idempotent at-least-once
 //! Kafka/MQ message consumption (the **Transactional Inbox** pattern).
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use chronos_core::broker::InboxStore;
 use chronos_core::error::ChronosError;
@@ -26,6 +28,22 @@ impl PgInboxStore {
     #[must_use]
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// Deletes processed deduplication records from `chronos_inbox` older than
+    /// `older_than`, returning the number of deleted rows.
+    pub async fn prune_processed(&self, older_than: Duration) -> Result<u64, ChronosError> {
+        let secs = older_than.as_secs_f64();
+        let res = sqlx::query(
+            "DELETE FROM chronos_inbox
+             WHERE processed_at <= NOW() - make_interval(secs => $1)",
+        )
+        .bind(secs)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err("prune inbox processed"))?;
+
+        Ok(res.rows_affected())
     }
 }
 

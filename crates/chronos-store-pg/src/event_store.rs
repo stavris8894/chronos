@@ -2,6 +2,8 @@
 //! appends, optimistic concurrency, Protobuf snapshots, safe stream compaction,
 //! and `LISTEN/NOTIFY` publication for live projections.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use chronos_core::error::ChronosError;
@@ -136,6 +138,44 @@ impl PgEventStore {
         .map_err(map_sqlx_err("count stream events"))?;
 
         from_pg_i64(count, "stream_event_count")
+    }
+
+    /// Deletes already-published rows from `chronos_outbox` whose `published_at`
+    /// timestamp is older than `older_than`, returning the number of deleted rows.
+    ///
+    /// Unpublished rows (`published_at IS NULL`) are never touched.
+    pub async fn prune_published_outbox(&self, older_than: Duration) -> Result<u64, ChronosError> {
+        let secs = older_than.as_secs_f64();
+        let res = sqlx::query(
+            "DELETE FROM chronos_outbox
+             WHERE published_at IS NOT NULL
+               AND published_at <= NOW() - make_interval(secs => $1)",
+        )
+        .bind(secs)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err("prune published outbox"))?;
+
+        Ok(res.rows_affected())
+    }
+
+    /// Deletes write-side deduplication entries from `chronos_idempotency` older
+    /// than `older_than`, returning the number of deleted rows.
+    pub async fn prune_idempotency_records(
+        &self,
+        older_than: Duration,
+    ) -> Result<u64, ChronosError> {
+        let secs = older_than.as_secs_f64();
+        let res = sqlx::query(
+            "DELETE FROM chronos_idempotency
+             WHERE created_at <= NOW() - make_interval(secs => $1)",
+        )
+        .bind(secs)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err("prune idempotency records"))?;
+
+        Ok(res.rows_affected())
     }
 }
 
