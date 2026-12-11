@@ -16,7 +16,9 @@ pub fn chronos_error_to_status(err: &ChronosError) -> Status {
         ChronosError::Domain(_) | ChronosError::CompactionBlocked { .. } => {
             Status::failed_precondition(err.to_string())
         }
-        ChronosError::Proto(_) => Status::invalid_argument(err.to_string()),
+        ChronosError::Proto(_) | ChronosError::Configuration(_) => {
+            Status::invalid_argument(err.to_string())
+        }
         ChronosError::Store(_) | ChronosError::Broker(_) => Status::unavailable(err.to_string()),
     }
 }

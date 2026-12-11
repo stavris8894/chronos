@@ -61,4 +61,8 @@ pub enum ChronosError {
     /// Message broker error (Kafka/Redpanda publish, consume, or commit failure).
     #[error("broker error: {0}")]
     Broker(String),
+
+    /// Invalid framework or worker configuration detected at startup.
+    #[error("configuration error: {0}")]
+    Configuration(String),
 }
