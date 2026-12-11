@@ -8,13 +8,16 @@
 
 pub mod definition;
 mod journal;
+pub mod recovery;
 pub mod runner;
 
 pub use definition::{SagaDefinition, SagaStep};
+pub use recovery::{SagaRecoveryConfig, SagaRecoverySweep, SagaRecoveryWorker};
 pub use runner::{SagaOutcome, SagaRunner, SagaState, SagaStatus};
 
 /// Convenient re-exports for defining and running Chronos Sagas.
 pub mod prelude {
     pub use crate::definition::{SagaDefinition, SagaStep};
+    pub use crate::recovery::{SagaRecoveryConfig, SagaRecoverySweep, SagaRecoveryWorker};
     pub use crate::runner::{SagaOutcome, SagaRunner, SagaState, SagaStatus};
 }
