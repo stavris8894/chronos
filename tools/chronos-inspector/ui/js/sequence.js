@@ -3,14 +3,34 @@ import { inspectFlowMessage } from './inspector.js';
 
 export function renderSequence() {
   const container = document.getElementById('sequence-container');
-  const filter = appState.selectedTrace;
-  const filtered =
-    filter === 'all'
-      ? appState.messages.slice(-40)
-      : appState.messages.filter((m) => m.correlation_id === filter);
+  const filterPill = document.getElementById('seq-node-filter');
+  const filterName = document.getElementById('seq-node-filter-name');
+
+  const selectedNode = appState.selectedNode;
+  if (filterPill && filterName) {
+    filterPill.hidden = !selectedNode;
+    filterName.textContent = selectedNode || '';
+  }
+
+  const traceFilter = appState.selectedTrace;
+  let filtered =
+    traceFilter === 'all'
+      ? appState.messages
+      : appState.messages.filter((m) => m.correlation_id === traceFilter);
+
+  if (selectedNode) {
+    filtered = filtered.filter((m) => m.from === selectedNode || m.to === selectedNode);
+  }
+
+  if (traceFilter === 'all') {
+    filtered = filtered.slice(-40);
+  }
 
   if (!filtered.length) {
-    container.innerHTML = '<div class="empty-state">No trace hops captured yet.</div>';
+    const emptyMsg = selectedNode
+      ? `No trace hops involving <code>${escapeHtml(selectedNode)}</code> yet.`
+      : 'No trace hops captured yet.';
+    container.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
     return;
   }
 
@@ -38,13 +58,14 @@ export function renderSequence() {
   lifelines.forEach((name, idx) => {
     const x = padX + idx * colW;
     colX.set(name, x);
+    const isSelected = selectedNode === name;
 
     const line = document.createElementNS(ns, 'line');
     line.setAttribute('x1', String(x));
     line.setAttribute('y1', String(headerH));
     line.setAttribute('x2', String(x));
     line.setAttribute('y2', String(height - 10));
-    line.setAttribute('stroke', '#25345c');
+    line.setAttribute('stroke', isSelected ? '#38bdf8' : '#25345c');
     line.setAttribute('stroke-dasharray', '4 4');
     svg.appendChild(line);
 
@@ -54,8 +75,9 @@ export function renderSequence() {
     pill.setAttribute('width', '136');
     pill.setAttribute('height', '26');
     pill.setAttribute('rx', '6');
-    pill.setAttribute('fill', '#182340');
-    pill.setAttribute('stroke', '#374c82');
+    pill.setAttribute('fill', isSelected ? '#1f335c' : '#182340');
+    pill.setAttribute('stroke', isSelected ? '#38bdf8' : '#374c82');
+    pill.setAttribute('stroke-width', isSelected ? '2' : '1');
     svg.appendChild(pill);
 
     const text = document.createElementNS(ns, 'text');
@@ -121,4 +143,12 @@ export function renderSequence() {
 
   container.innerHTML = '';
   container.appendChild(svg);
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
 }

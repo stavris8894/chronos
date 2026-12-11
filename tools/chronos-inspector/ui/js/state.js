@@ -5,10 +5,26 @@ export const appState = {
   topics: [],
   cloudevents: [],
   messages: [],
+  consumerGroups: [],
+  groupsLoaded: false,
+  groupsError: null,
   selectedTrace: 'all',
   selectedTopic: 'all',
+  selectedNode: null,
+  searchQuery: '',
+  dlqOnly: false,
+  errorsOnly: false,
+  activeTab: 'cloudevents',
   activeCorrelationId: null,
 };
+
+export function toggleSelectedNode(nodeId) {
+  appState.selectedNode = appState.selectedNode === nodeId ? null : nodeId;
+}
+
+export function clearSelectedNode() {
+  appState.selectedNode = null;
+}
 
 export function applySnapshot(snap) {
   appState.kafkaBrokers = snap.kafka_brokers || '';
@@ -17,6 +33,11 @@ export function applySnapshot(snap) {
   appState.topics = snap.topics || [];
   appState.cloudevents = snap.cloudevents || [];
   appState.messages = snap.messages || [];
+
+  if (appState.selectedNode && !appState.nodes.some((n) => n.id === appState.selectedNode)) {
+    appState.selectedNode = null;
+  }
+
   if (appState.messages.length > 0) {
     appState.activeCorrelationId = appState.messages[appState.messages.length - 1].correlation_id;
   } else {

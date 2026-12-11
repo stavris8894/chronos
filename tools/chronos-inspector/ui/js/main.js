@@ -1,6 +1,12 @@
-import { appState, applySnapshot, upsertCloudEvent, upsertFlowMessage } from './state.js';
-import { clearAll, connectSse, fetchState } from './api.js';
-import { renderTopology } from './topology.js';
+import {
+  appState,
+  applySnapshot,
+  clearSelectedNode,
+  upsertCloudEvent,
+  upsertFlowMessage,
+} from './state.js';
+import { clearAll, connectSse, fetchConsumerGroups, fetchState } from './api.js';
+import { renderTopology, setTopologyNodeChangeHandler } from './topology.js';
 import { renderSequence } from './sequence.js';
 import { renderTables } from './tables.js';
 
@@ -10,21 +16,52 @@ function renderAll() {
   renderTables();
 }
 
+async function refreshConsumerGroups() {
+  try {
+    const res = await fetchConsumerGroups();
+    appState.consumerGroups = res.groups || [];
+    appState.groupsLoaded = true;
+    appState.groupsError = res.kafka_enabled === false
+      ? 'Kafka observer is disabled (set CHRONOS_KAFKA_BROKERS to inspect consumer groups).'
+      : null;
+  } catch (err) {
+    appState.groupsLoaded = true;
+    appState.groupsError = `Failed to load consumer groups: ${err.message}`;
+  }
+  renderTables();
+}
+
 async function refresh() {
   const snap = await fetchState();
   applySnapshot(snap);
   renderAll();
+  if (appState.activeTab === 'groups' || appState.groupsLoaded) {
+    await refreshConsumerGroups();
+  }
 }
 
 function setupControls() {
+  setTopologyNodeChangeHandler(() => renderAll());
+
   document.getElementById('btn-refresh').addEventListener('click', () => {
     refresh().catch(() => {});
   });
 
   document.getElementById('btn-clear').addEventListener('click', async () => {
+    clearSelectedNode();
     await clearAll();
     await refresh();
   });
+
+  for (const id of ['topo-node-filter', 'seq-node-filter']) {
+    const pill = document.getElementById(id);
+    if (pill) {
+      pill.addEventListener('click', () => {
+        clearSelectedNode();
+        renderAll();
+      });
+    }
+  }
 
   document.getElementById('trace-select').addEventListener('change', (ev) => {
     appState.selectedTrace = ev.target.value;
@@ -37,9 +74,29 @@ function setupControls() {
     renderTables();
   });
 
+  document.getElementById('search-input').addEventListener('input', (ev) => {
+    appState.searchQuery = ev.target.value;
+    renderTables();
+  });
+
+  const dlqBtn = document.getElementById('btn-dlq-only');
+  dlqBtn.addEventListener('click', () => {
+    appState.dlqOnly = !appState.dlqOnly;
+    dlqBtn.setAttribute('aria-pressed', String(appState.dlqOnly));
+    renderTables();
+  });
+
+  const errBtn = document.getElementById('btn-errors-only');
+  errBtn.addEventListener('click', () => {
+    appState.errorsOnly = !appState.errorsOnly;
+    errBtn.setAttribute('aria-pressed', String(appState.errorsOnly));
+    renderTables();
+  });
+
   document.querySelectorAll('.tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.tab;
+      appState.activeTab = target;
       document.querySelectorAll('.tab').forEach((t) => {
         const active = t === btn;
         t.classList.toggle('active', active);
@@ -48,6 +105,9 @@ function setupControls() {
       document.querySelectorAll('.tab-pane').forEach((pane) => {
         pane.classList.toggle('active', pane.id === `pane-${target}`);
       });
+      if (target === 'groups') {
+        refreshConsumerGroups().catch(() => {});
+      }
     });
   });
 }

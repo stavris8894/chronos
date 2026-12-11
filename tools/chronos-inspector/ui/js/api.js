@@ -4,6 +4,37 @@ export async function fetchState() {
   return res.json();
 }
 
+export async function fetchTopicDetails(topic) {
+  const res = await fetch(`/api/kafka/topics/${encodeURIComponent(topic)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchConsumerGroups() {
+  const res = await fetch('/api/kafka/groups');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function replayDlqMessage({ seq, ce_id, target_topic }) {
+  const res = await fetch('/api/kafka/dlq/replay', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ seq, ce_id, target_topic }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function clearAll() {
   await fetch('/api/actions/clear', { method: 'POST' });
 }

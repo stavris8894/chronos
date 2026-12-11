@@ -1,4 +1,5 @@
-//! Dynamic Kafka / Redpanda topic discovery and generic CNCF `CloudEvents` v1.0
+//! Dynamic Kafka / Redpanda topic discovery, partition watermark inspection,
+//! consumer group inspection, DLQ replay, and generic CNCF `CloudEvents` v1.0
 //! stream observer for **Chronos Flow Inspector**.
 //!
 //! Periodically queries broker metadata to discover all non-internal topics and
@@ -15,15 +16,281 @@ use chronos_proto::cloudevents::{
 };
 use chronos_proto::decode_proto;
 use rdkafka::ClientConfig;
-use rdkafka::consumer::{Consumer, StreamConsumer};
-use rdkafka::message::{BorrowedMessage, Headers as _, Message as _};
+use rdkafka::consumer::{BaseConsumer, Consumer, StreamConsumer};
+use rdkafka::message::{BorrowedMessage, Header, Headers as _, Message as _, OwnedHeaders};
+use rdkafka::producer::{FutureProducer, FutureRecord};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio::time::{interval, sleep};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::state::{IngestFlowRequest, InspectorState};
+use crate::state::{
+    IngestFlowRequest, InspectorState, RawKafkaRecord, RecordCloudEventInput, extract_dlq_metadata,
+    is_dlq_topic,
+};
+
+/// Per-partition watermark and leader metadata for a Kafka topic.
+#[derive(Debug, Clone, Serialize)]
+pub struct PartitionDetail {
+    /// Partition index.
+    pub partition: i32,
+    /// Earliest available offset (low watermark).
+    pub low_offset: i64,
+    /// Next offset to be written (high watermark).
+    pub high_offset: i64,
+    /// Approximate number of messages retained in this partition (`high_offset - low_offset`).
+    pub message_count: i64,
+    /// Broker ID currently leading this partition.
+    pub leader: i32,
+}
+
+/// Detailed Kafka topic metadata including per-partition watermarks.
+#[derive(Debug, Clone, Serialize)]
+pub struct TopicDetails {
+    /// Topic name.
+    pub topic: String,
+    /// Whether this topic is a Dead-Letter Queue (`*.dlq`).
+    pub is_dlq: bool,
+    /// Total number of partitions.
+    pub partition_count: usize,
+    /// Sum of `message_count` across all partitions.
+    pub total_messages: i64,
+    /// Per-partition watermark details sorted by partition ID.
+    pub partitions: Vec<PartitionDetail>,
+}
+
+/// Active member of a Kafka consumer group.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConsumerGroupMember {
+    /// Member ID assigned by the group coordinator.
+    pub id: String,
+    /// Client ID reported by the consumer.
+    pub client_id: String,
+    /// Client host reported by the broker.
+    pub client_host: String,
+}
+
+/// Active Kafka consumer group summary.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConsumerGroupInfo {
+    /// Consumer group name (`group.id`).
+    pub name: String,
+    /// Current coordinator state (e.g. `Stable`, `Empty`, `PreparingRebalance`).
+    pub state: String,
+    /// Group protocol type (e.g. `consumer`).
+    pub protocol_type: String,
+    /// Connected group members.
+    pub members: Vec<ConsumerGroupMember>,
+}
+
+/// Result of replaying a DLQ record back to a destination Kafka topic.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplayResult {
+    /// Destination topic the message was re-published to.
+    pub target_topic: String,
+    /// Partition assigned by the broker.
+    pub partition: i32,
+    /// Offset assigned by the broker.
+    pub offset: i64,
+    /// `CloudEvent` ID of the replayed record.
+    pub ce_id: String,
+}
+
+/// Fetches per-partition watermarks (`low_offset`, `high_offset`, `message_count`, `leader`)
+/// for a specific Kafka topic.
+///
+/// # Errors
+///
+/// Returns an error message if the broker cannot be reached, the topic does not exist,
+/// or fetching watermarks fails.
+pub async fn fetch_topic_details(brokers: &str, topic: &str) -> Result<TopicDetails, String> {
+    let brokers_owned = brokers.to_owned();
+    let topic_owned = topic.to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let timeout = Duration::from_secs(3);
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", &brokers_owned)
+            .set("client.id", "chronos-inspector-admin")
+            .create()
+            .map_err(|err| format!("failed to create Kafka admin consumer: {err}"))?;
+
+        let metadata = consumer
+            .fetch_metadata(Some(&topic_owned), timeout)
+            .map_err(|err| format!("failed to fetch topic metadata: {err}"))?;
+
+        let topic_meta = metadata
+            .topics()
+            .iter()
+            .find(|t| t.name() == topic_owned)
+            .ok_or_else(|| format!("topic '{topic_owned}' not found"))?;
+
+        if let Some(err) = topic_meta.error() {
+            return Err(format!("topic '{topic_owned}' metadata error: {err:?}"));
+        }
+
+        let mut partitions = Vec::with_capacity(topic_meta.partitions().len());
+        let mut total_messages: i64 = 0;
+
+        for p in topic_meta.partitions() {
+            let (low_offset, high_offset) = consumer
+                .fetch_watermarks(&topic_owned, p.id(), timeout)
+                .map_err(|err| {
+                    format!(
+                        "failed to fetch watermarks for '{topic_owned}' partition {}: {err}",
+                        p.id()
+                    )
+                })?;
+            let message_count = (high_offset - low_offset).max(0);
+            total_messages = total_messages.saturating_add(message_count);
+            partitions.push(PartitionDetail {
+                partition: p.id(),
+                low_offset,
+                high_offset,
+                message_count,
+                leader: p.leader(),
+            });
+        }
+
+        partitions.sort_by_key(|p| p.partition);
+
+        Ok(TopicDetails {
+            is_dlq: is_dlq_topic(&topic_owned),
+            partition_count: partitions.len(),
+            total_messages,
+            topic: topic_owned,
+            partitions,
+        })
+    })
+    .await
+    .map_err(|err| format!("topic inspection task failed: {err}"))?
+}
+
+/// Fetches all active consumer groups and their connected members from the Kafka cluster.
+///
+/// # Errors
+///
+/// Returns an error message if the broker cannot be reached or group listing fails.
+pub async fn fetch_consumer_groups(brokers: &str) -> Result<Vec<ConsumerGroupInfo>, String> {
+    let brokers_owned = brokers.to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let timeout = Duration::from_secs(3);
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", &brokers_owned)
+            .set("client.id", "chronos-inspector-groups")
+            .create()
+            .map_err(|err| format!("failed to create Kafka consumer: {err}"))?;
+
+        let group_list = consumer
+            .fetch_group_list(None, timeout)
+            .map_err(|err| format!("failed to fetch consumer groups: {err}"))?;
+
+        let mut groups: Vec<ConsumerGroupInfo> = group_list
+            .groups()
+            .iter()
+            .map(|g| {
+                let members = g
+                    .members()
+                    .iter()
+                    .map(|m| ConsumerGroupMember {
+                        id: m.id().to_owned(),
+                        client_id: m.client_id().to_owned(),
+                        client_host: m.client_host().to_owned(),
+                    })
+                    .collect();
+
+                ConsumerGroupInfo {
+                    name: g.name().to_owned(),
+                    state: g.state().to_owned(),
+                    protocol_type: g.protocol_type().to_owned(),
+                    members,
+                }
+            })
+            .collect();
+
+        groups.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(groups)
+    })
+    .await
+    .map_err(|err| format!("consumer group inspection task failed: {err}"))?
+}
+
+/// Re-publishes a captured DLQ Kafka record back to `target_topic`, preserving the
+/// original raw `CloudEvent` payload, partition key, and non-DLQ headers.
+///
+/// # Errors
+///
+/// Returns an error message if the Kafka producer cannot be created or broker delivery fails.
+pub async fn replay_dlq_record(
+    brokers: &str,
+    record: &RawKafkaRecord,
+    target_topic: &str,
+) -> Result<ReplayResult, String> {
+    let producer: FutureProducer = ClientConfig::new()
+        .set("bootstrap.servers", brokers)
+        .set("client.id", "chronos-inspector-replay")
+        .set("message.timeout.ms", "5000")
+        .create()
+        .map_err(|err| format!("failed to create Kafka replay producer: {err}"))?;
+
+    let headers = build_replay_headers(&record.headers, &record.topic);
+    let mut future_record = FutureRecord::to(target_topic)
+        .payload(record.payload.as_slice())
+        .headers(headers);
+
+    if let Some(key) = &record.key
+        && !key.is_empty()
+    {
+        future_record = future_record.key(key.as_slice());
+    }
+
+    let delivery = producer
+        .send(future_record, Duration::from_secs(5))
+        .await
+        .map_err(|(err, _)| format!("failed to replay record to '{target_topic}': {err}"))?;
+
+    info!(
+        source_topic = %record.topic,
+        target_topic,
+        partition = delivery.partition,
+        offset = delivery.offset,
+        ce_id = %record.ce_id,
+        "replayed DLQ message to Kafka"
+    );
+
+    Ok(ReplayResult {
+        target_topic: target_topic.to_owned(),
+        partition: delivery.partition,
+        offset: delivery.offset,
+        ce_id: record.ce_id.clone(),
+    })
+}
+
+/// Returns `true` for DLQ diagnostic headers that should be stripped before replaying.
+#[must_use]
+pub fn is_dlq_header(key: &str) -> bool {
+    key.starts_with("chronos_dlq_") || key.starts_with("x-chronos-dlq-")
+}
+
+fn build_replay_headers(original: &[(String, Vec<u8>)], source_dlq_topic: &str) -> OwnedHeaders {
+    let mut owned = OwnedHeaders::new();
+    for (key, value) in original {
+        if is_dlq_header(key) {
+            continue;
+        }
+        owned = owned.insert(Header {
+            key,
+            value: Some(value.as_slice()),
+        });
+    }
+    owned.insert(Header {
+        key: "x-chronos-replayed-from",
+        value: Some(source_dlq_topic.as_bytes()),
+    })
+}
 
 /// Spawns the background Kafka topic-discovery & generic `CloudEvents` consumer loop.
 pub fn spawn_kafka_observer(
@@ -132,21 +399,26 @@ fn observe_message(msg: &BorrowedMessage<'_>, state: &InspectorState) {
     let topic = msg.topic().to_owned();
     let partition = msg.partition();
     let offset = msg.offset();
-    let record_key = msg
-        .key()
+    let raw_key = msg.key().map(<[u8]>::to_vec);
+    let record_key = raw_key
+        .as_deref()
         .map_or_default(|b| String::from_utf8_lossy(b).into_owned());
     let raw = msg.payload().unwrap_or_default();
 
     let mut header_map = Map::new();
+    let mut raw_headers = Vec::new();
     if let Some(headers) = msg.headers() {
         for idx in 0..headers.count() {
             let h = headers.get(idx);
-            let val = h
-                .value
-                .map_or_default(|b| String::from_utf8_lossy(b).into_owned());
+            let bytes = h.value.unwrap_or_default();
+            let val = String::from_utf8_lossy(bytes).into_owned();
             header_map.insert(h.key.to_owned(), Value::String(val));
+            raw_headers.push((h.key.to_owned(), bytes.to_vec()));
         }
     }
+
+    let dlq = extract_dlq_metadata(&header_map);
+    let dlq_topic = is_dlq_topic(&topic);
 
     if let Ok(ce) = decode_proto::<CloudEvent>(raw) {
         let correlation_id = attr_str(&ce, ATTR_CORRELATION_ID)
@@ -175,21 +447,25 @@ fn observe_message(msg: &BorrowedMessage<'_>, state: &InspectorState) {
         let ce_type = ce.r#type.clone();
         let ce_source = ce.source.clone();
 
-        let _ = state.record_cloudevent(
-            &topic,
+        let _ = state.record_cloudevent(RecordCloudEventInput {
+            topic: topic.clone(),
             partition,
             offset,
-            partition_key.clone(),
-            ce_id.clone(),
-            ce_type.clone(),
-            ce_source.clone(),
-            subject.clone(),
-            correlation_id.clone(),
-            traceparent.clone(),
-            attrs_json,
-            data_preview.clone(),
+            partition_key: partition_key.clone(),
+            ce_id: ce_id.clone(),
+            ce_type: ce_type.clone(),
+            ce_source: ce_source.clone(),
+            ce_subject: subject.clone(),
+            correlation_id: correlation_id.clone(),
+            traceparent: traceparent.clone(),
+            attributes: attrs_json,
+            data_preview: data_preview.clone(),
             payload_bytes,
-        );
+            dlq: dlq.clone(),
+            raw_key,
+            raw_payload: raw.to_vec(),
+            raw_headers,
+        });
 
         let short_type = ce_type.rsplit('.').next().unwrap_or(&ce_type);
         let source_node = normalize_source_node(&ce_source);
@@ -205,12 +481,24 @@ fn observe_message(msg: &BorrowedMessage<'_>, state: &InspectorState) {
             traceparent,
             from: source_node,
             to: format!("kafka:{topic}"),
-            protocol: "CloudEvent".to_owned(),
-            kind: "event".to_owned(),
+            protocol: if dlq_topic {
+                "DLQ".to_owned()
+            } else {
+                "CloudEvent".to_owned()
+            },
+            kind: if dlq_topic {
+                "error".to_owned()
+            } else {
+                "event".to_owned()
+            },
             summary: format!("{short_type} (p{partition}@{offset}, {key_label})"),
             duration_ms: None,
             payload: json!({
                 "topic": topic,
+                "is_dlq": dlq_topic,
+                "dlq_original_topic": dlq.original_topic,
+                "dlq_error_reason": dlq.error_reason,
+                "dlq_attempts": dlq.attempts,
                 "partition": partition,
                 "offset": offset,
                 "partition_key": partition_key,
@@ -241,21 +529,25 @@ fn observe_message(msg: &BorrowedMessage<'_>, state: &InspectorState) {
             .unwrap_or_default()
             .to_owned();
 
-        let _ = state.record_cloudevent(
-            &topic,
+        let _ = state.record_cloudevent(RecordCloudEventInput {
+            topic: topic.clone(),
             partition,
             offset,
-            record_key,
-            format!("kafka:{topic}:{partition}:{offset}"),
-            "raw.kafka.message".to_owned(),
-            "kafka".to_owned(),
-            String::new(),
+            partition_key: record_key,
+            ce_id: format!("kafka:{topic}:{partition}:{offset}"),
+            ce_type: "raw.kafka.message".to_owned(),
+            ce_source: "kafka".to_owned(),
+            ce_subject: String::new(),
             correlation_id,
             traceparent,
-            json!({ "headers": header_map }),
-            preview,
-            raw.len(),
-        );
+            attributes: json!({ "headers": header_map }),
+            data_preview: preview,
+            payload_bytes: raw.len(),
+            dlq,
+            raw_key,
+            raw_payload: raw.to_vec(),
+            raw_headers,
+        });
     }
 }
 
@@ -306,5 +598,38 @@ fn truncate_str(s: &str, max: usize) -> String {
             end -= 1;
         }
         format!("{}...", &s[..end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_headers_strip_dlq_headers_and_tag_origin() {
+        assert!(is_dlq_header("chronos_dlq_original_topic"));
+        assert!(is_dlq_header("x-chronos-dlq-reason"));
+        assert!(!is_dlq_header("ce_type"));
+        assert!(!is_dlq_header("traceparent"));
+
+        let original = vec![
+            ("ce_type".to_owned(), b"order.created".to_vec()),
+            (
+                "chronos_dlq_original_topic".to_owned(),
+                b"orders.events".to_vec(),
+            ),
+            ("x-chronos-dlq-attempts".to_owned(), b"3".to_vec()),
+        ];
+
+        let headers = build_replay_headers(&original, "orders.events.dlq");
+        let mut keys = Vec::new();
+        for idx in 0..headers.count() {
+            keys.push(headers.get(idx).key.to_owned());
+        }
+
+        assert!(keys.contains(&"ce_type".to_owned()));
+        assert!(keys.contains(&"x-chronos-replayed-from".to_owned()));
+        assert!(!keys.contains(&"chronos_dlq_original_topic".to_owned()));
+        assert!(!keys.contains(&"x-chronos-dlq-attempts".to_owned()));
     }
 }

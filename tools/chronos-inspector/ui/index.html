@@ -28,13 +28,18 @@
       <div class="panel-header">
         <div>
           <h2>Dynamic Service &amp; Topic Topology</h2>
-          <p class="panel-subtitle">Auto-discovered from live Kafka CloudEvents, Chronos flows, and OTLP traces</p>
+          <p class="panel-subtitle">Click any node to isolate its incoming &amp; outgoing traffic across all views</p>
         </div>
-        <div class="legend">
-          <span class="legend-item"><i class="dot dot-client"></i>Client</span>
-          <span class="legend-item"><i class="dot dot-service"></i>Service</span>
-          <span class="legend-item"><i class="dot dot-broker"></i>Kafka / Topic</span>
-          <span class="legend-item"><i class="dot dot-database"></i>Database</span>
+        <div class="controls-inline">
+          <button type="button" class="filter-pill" id="topo-node-filter" hidden aria-label="Clear selected node filter">
+            Filtered by: <code id="topo-node-filter-name"></code> <span aria-hidden="true">&times;</span>
+          </button>
+          <div class="legend">
+            <span class="legend-item"><i class="dot dot-client"></i>Client</span>
+            <span class="legend-item"><i class="dot dot-service"></i>Service</span>
+            <span class="legend-item"><i class="dot dot-broker"></i>Kafka / Topic</span>
+            <span class="legend-item"><i class="dot dot-database"></i>Database</span>
+          </div>
         </div>
       </div>
       <div class="topology-canvas" id="topology-container">
@@ -44,11 +49,11 @@
 
     <section class="panel inspector-panel">
       <div class="panel-header">
-        <h2>Payload &amp; Trace Inspector</h2>
-        <span class="panel-subtitle" id="inspector-meta">Click any hop, edge, or CloudEvent</span>
+        <h2>Payload &amp; Kafka Debug Inspector</h2>
+        <span class="panel-subtitle" id="inspector-meta">Click any hop, edge, topic, group, or CloudEvent</span>
       </div>
       <div class="inspector-body" id="inspector-body">
-        <div class="empty-state">Select a message, trace hop, or CloudEvent to inspect its W3C <code>traceparent</code>, headers, and payload.</div>
+        <div class="empty-state">Select a message, trace hop, Kafka topic, consumer group, or CloudEvent to inspect watermarks, headers, DLQ details, and payloads.</div>
       </div>
     </section>
 
@@ -56,9 +61,12 @@
       <div class="panel-header">
         <div>
           <h2>Distributed Sequence Diagram</h2>
-          <p class="panel-subtitle">Dynamic lifelines per trace / correlation ID</p>
+          <p class="panel-subtitle">Dynamic lifelines per trace / correlation ID (filters live when a topology node is selected)</p>
         </div>
         <div class="controls-inline">
+          <button type="button" class="filter-pill" id="seq-node-filter" hidden aria-label="Clear selected node filter">
+            Filtered by: <code id="seq-node-filter-name"></code> <span aria-hidden="true">&times;</span>
+          </button>
           <label for="trace-select" class="sr-only">Filter by trace</label>
           <select id="trace-select" class="select-input">
             <option value="all">All Recent Traces</option>
@@ -79,11 +87,18 @@
           <button type="button" class="tab" data-tab="topics" role="tab" aria-selected="false">
             Discovered Topics (<span id="topics-count">0</span>)
           </button>
+          <button type="button" class="tab" data-tab="groups" role="tab" aria-selected="false">
+            Consumer Groups (<span id="groups-count">0</span>)
+          </button>
           <button type="button" class="tab" data-tab="messages" role="tab" aria-selected="false">
             All Trace Hops (<span id="msg-count">0</span>)
           </button>
         </div>
         <div class="controls-inline">
+          <label for="search-input" class="sr-only">Search events and trace hops</label>
+          <input type="search" id="search-input" class="search-input" placeholder="Search key, type, id, route..." />
+          <button type="button" class="btn-toggle" id="btn-dlq-only" aria-pressed="false">DLQ Only</button>
+          <button type="button" class="btn-toggle" id="btn-errors-only" aria-pressed="false">Errors Only</button>
           <label for="topic-filter" class="sr-only">Filter by topic</label>
           <select id="topic-filter" class="select-input">
             <option value="all">All Topics</option>
@@ -125,6 +140,24 @@
             </thead>
             <tbody id="topics-tbody">
               <tr><td colspan="4" class="empty-state">No Kafka topics discovered yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tab-pane" id="pane-groups">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Consumer Group</th>
+                <th>State</th>
+                <th>Protocol</th>
+                <th>Members</th>
+              </tr>
+            </thead>
+            <tbody id="groups-tbody">
+              <tr><td colspan="4" class="empty-state">Select this tab or click Refresh to query Kafka consumer groups.</td></tr>
             </tbody>
           </table>
         </div>

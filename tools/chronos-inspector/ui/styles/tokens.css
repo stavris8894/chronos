@@ -2,6 +2,8 @@
 
 @layer tokens {
   :root {
+    color-scheme: dark;
+
     --bg-canvas: #0b1020;
     --bg-surface: #121a30;
     --bg-elevated: #182340;
