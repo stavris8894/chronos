@@ -1,8 +1,9 @@
 //! Dynamic in-memory state hub for **Chronos Flow Inspector**.
 //!
 //! Tracks discovered topology nodes & edges, live flow hops, discovered Kafka
-//! topics/partitions, and decoded CNCF `CloudEvents` v1.0 records, broadcasting
-//! every new hop over SSE to connected browsers.
+//! topics/partitions, and decoded CNCF `CloudEvents` v1.0 records (including
+//! raw Kafka bytes/headers for DLQ replay), broadcasting every new hop over
+//! SSE to connected browsers.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
 const MAX_MESSAGES: usize = 1000;
@@ -87,7 +88,78 @@ fn default_kind() -> String {
 }
 
 fn default_payload() -> Value {
-    Value::Object(serde_json::Map::new())
+    Value::Object(Map::new())
+}
+
+/// Extracted Chronos Dead-Letter Queue metadata from Kafka record headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DlqMetadata {
+    /// Original topic before DLQ routing (`chronos_dlq_original_topic` or
+    /// `x-chronos-dlq-original-topic`).
+    pub original_topic: Option<String>,
+    /// Error reason recorded when routing to DLQ (`chronos_dlq_error_reason` or
+    /// `x-chronos-dlq-reason`).
+    pub error_reason: Option<String>,
+    /// Number of delivery attempts (`chronos_dlq_attempts` or `x-chronos-dlq-attempts`).
+    pub attempts: Option<u32>,
+}
+
+/// Input bundle for recording an observed Kafka `CloudEvent` (or raw Kafka record).
+#[derive(Debug, Clone)]
+pub struct RecordCloudEventInput {
+    /// Kafka topic name.
+    pub topic: String,
+    /// Kafka partition index.
+    pub partition: i32,
+    /// Kafka offset within the partition.
+    pub offset: i64,
+    /// Display partition key (UTF-8).
+    pub partition_key: String,
+    /// `CloudEvent` `id`.
+    pub ce_id: String,
+    /// `CloudEvent` `type`.
+    pub ce_type: String,
+    /// `CloudEvent` `source`.
+    pub ce_source: String,
+    /// `CloudEvent` `subject`.
+    pub ce_subject: String,
+    /// `CloudEvent` `correlationid` extension.
+    pub correlation_id: String,
+    /// W3C `traceparent` extension.
+    pub traceparent: String,
+    /// Structured attributes & headers JSON for the inspector.
+    pub attributes: Value,
+    /// Human-readable preview of the data payload.
+    pub data_preview: String,
+    /// Payload size in bytes.
+    pub payload_bytes: usize,
+    /// Extracted DLQ metadata (if any DLQ headers were present).
+    pub dlq: DlqMetadata,
+    /// Raw Kafka record key bytes retained for replay.
+    pub raw_key: Option<Vec<u8>>,
+    /// Raw Kafka record payload bytes retained for replay.
+    pub raw_payload: Vec<u8>,
+    /// Raw Kafka record headers retained for replay.
+    pub raw_headers: Vec<(String, Vec<u8>)>,
+}
+
+/// Raw Kafka payload, key, and headers retained in memory for DLQ replay.
+#[derive(Debug, Clone)]
+pub struct RawKafkaRecord {
+    /// Sequence number matching [`ObservedCloudEvent::seq`].
+    pub seq: u64,
+    /// `CloudEvent` ID matching [`ObservedCloudEvent::ce_id`].
+    pub ce_id: String,
+    /// Kafka topic where this record was observed.
+    pub topic: String,
+    /// Optional Kafka partition key bytes.
+    pub key: Option<Vec<u8>>,
+    /// Raw Kafka payload bytes.
+    pub payload: Vec<u8>,
+    /// Original Kafka headers `(key, value)`.
+    pub headers: Vec<(String, Vec<u8>)>,
+    /// Extracted original topic (if DLQ).
+    pub dlq_original_topic: Option<String>,
 }
 
 /// Discovered Kafka / Redpanda topic metadata.
@@ -101,6 +173,8 @@ pub struct DiscoveredTopic {
     pub subscribed: bool,
     /// Total messages observed on this topic since startup/clear.
     pub message_count: u64,
+    /// Whether this topic is a Dead-Letter Queue (`*.dlq`).
+    pub is_dlq: bool,
 }
 
 /// Decoded generic CNCF `CloudEvents` v1.0 record observed from any Kafka topic.
@@ -136,6 +210,14 @@ pub struct ObservedCloudEvent {
     pub data_preview: String,
     /// Payload size in bytes.
     pub payload_bytes: usize,
+    /// Whether this message was observed on a Dead-Letter Queue (`*.dlq`) topic.
+    pub is_dlq: bool,
+    /// Original topic extracted from DLQ headers, if present.
+    pub dlq_original_topic: Option<String>,
+    /// Error reason extracted from DLQ headers, if present.
+    pub dlq_error_reason: Option<String>,
+    /// Delivery attempt count extracted from DLQ headers, if present.
+    pub dlq_attempts: Option<u32>,
 }
 
 /// Dynamically discovered node in the live topology graph.
@@ -202,6 +284,7 @@ struct InnerState {
     edges: HashMap<(String, String), TopologyEdge>,
     topics: BTreeMap<String, DiscoveredTopic>,
     cloudevents: Vec<ObservedCloudEvent>,
+    raw_records: HashMap<u64, RawKafkaRecord>,
     messages: Vec<FlowMessage>,
 }
 
@@ -237,10 +320,17 @@ impl InspectorState {
                 edges: HashMap::new(),
                 topics: BTreeMap::new(),
                 cloudevents: Vec::new(),
+                raw_records: HashMap::new(),
                 messages: Vec::new(),
             })),
             tx,
         }
+    }
+
+    /// Returns the configured Kafka bootstrap servers string (empty when disabled).
+    #[must_use]
+    pub fn kafka_brokers(&self) -> &str {
+        &self.kafka_brokers
     }
 
     /// Records a [`FlowMessage`], updates dynamic topology nodes/edges, and broadcasts it.
@@ -302,56 +392,89 @@ impl InspectorState {
         msg
     }
 
-    /// Records a decoded generic Kafka `CloudEvent` and increments topic counters.
+    /// Records a decoded generic Kafka `CloudEvent`, retains its raw bytes/headers for
+    /// DLQ replay, and increments topic counters.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_cloudevent(
-        &self,
-        topic: &str,
-        partition: i32,
-        offset: i64,
-        partition_key: String,
-        ce_id: String,
-        ce_type: String,
-        ce_source: String,
-        ce_subject: String,
-        correlation_id: String,
-        traceparent: String,
-        attributes: Value,
-        data_preview: String,
-        payload_bytes: usize,
-    ) -> ObservedCloudEvent {
+    pub fn record_cloudevent(&self, input: RecordCloudEventInput) -> ObservedCloudEvent {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let seq = self.ce_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let is_dlq = is_dlq_topic(&input.topic);
+
+        let raw_record = RawKafkaRecord {
+            seq,
+            ce_id: input.ce_id.clone(),
+            topic: input.topic.clone(),
+            key: input.raw_key,
+            payload: input.raw_payload,
+            headers: input.raw_headers,
+            dlq_original_topic: input.dlq.original_topic.clone(),
+        };
+
         let record = ObservedCloudEvent {
-            seq: self.ce_seq.fetch_add(1, Ordering::Relaxed) + 1,
+            seq,
             observed_at: now,
-            topic: topic.to_owned(),
-            partition,
-            offset,
-            partition_key,
-            ce_id,
-            ce_type,
-            ce_source,
-            ce_subject,
-            correlation_id,
-            traceparent,
-            attributes,
-            data_preview,
-            payload_bytes,
+            topic: input.topic.clone(),
+            partition: input.partition,
+            offset: input.offset,
+            partition_key: input.partition_key,
+            ce_id: input.ce_id,
+            ce_type: input.ce_type,
+            ce_source: input.ce_source,
+            ce_subject: input.ce_subject,
+            correlation_id: input.correlation_id,
+            traceparent: input.traceparent,
+            attributes: input.attributes,
+            data_preview: input.data_preview,
+            payload_bytes: input.payload_bytes,
+            is_dlq,
+            dlq_original_topic: input.dlq.original_topic,
+            dlq_error_reason: input.dlq.error_reason,
+            dlq_attempts: input.dlq.attempts,
         };
 
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(t) = guard.topics.get_mut(topic) {
+            if let Some(t) = guard.topics.get_mut(&input.topic) {
                 t.message_count += 1;
             }
             if guard.cloudevents.len() >= MAX_CLOUDEVENTS {
-                guard.cloudevents.remove(0);
+                let evicted = guard.cloudevents.remove(0);
+                guard.raw_records.remove(&evicted.seq);
             }
+            guard.raw_records.insert(seq, raw_record);
             guard.cloudevents.push(record.clone());
         }
 
         let _ = self.tx.send(LiveUpdate::CloudEvent(record.clone()));
         record
+    }
+
+    /// Looks up a retained [`RawKafkaRecord`] by sequence number or `CloudEvent` ID for DLQ replay.
+    #[must_use]
+    pub fn find_raw_record(&self, seq: Option<u64>, ce_id: Option<&str>) -> Option<RawKafkaRecord> {
+        let guard = self.inner.lock().ok()?;
+        if let Some(s) = seq {
+            return guard.raw_records.get(&s).cloned();
+        }
+        if let Some(id) = ce_id {
+            return guard.raw_records.values().find(|r| r.ce_id == id).cloned();
+        }
+        None
+    }
+
+    /// Returns all recorded [`FlowMessage`]s where `from == node_id` or `to == node_id`.
+    #[must_use]
+    pub fn filter_messages_for_node(&self, node_id: &str) -> Vec<FlowMessage> {
+        self.inner.lock().map_or_else(
+            |_| Vec::new(),
+            |guard| {
+                guard
+                    .messages
+                    .iter()
+                    .filter(|m| m.from == node_id || m.to == node_id)
+                    .cloned()
+                    .collect()
+            },
+        )
     }
 
     /// Replaces the discovered Kafka topics metadata (preserving observed message counts).
@@ -360,6 +483,7 @@ impl InspectorState {
             let mut next = BTreeMap::new();
             for (name, partitions, subscribed) in discovered {
                 let prev_count = guard.topics.get(&name).map_or(0, |t| t.message_count);
+                let is_dlq = is_dlq_topic(&name);
                 next.insert(
                     name.clone(),
                     DiscoveredTopic {
@@ -367,6 +491,7 @@ impl InspectorState {
                         partitions,
                         subscribed,
                         message_count: prev_count,
+                        is_dlq,
                     },
                 );
             }
@@ -405,13 +530,14 @@ impl InspectorState {
         }
     }
 
-    /// Clears recorded flows, `CloudEvents`, and discovered topology nodes/edges
-    /// (keeping discovered Kafka topics intact).
+    /// Clears recorded flows, `CloudEvents`, raw replay records, and discovered topology
+    /// nodes/edges (keeping discovered Kafka topics intact).
     pub fn clear(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.nodes.clear();
             guard.edges.clear();
             guard.cloudevents.clear();
+            guard.raw_records.clear();
             guard.messages.clear();
             for t in guard.topics.values_mut() {
                 t.message_count = 0;
@@ -423,6 +549,44 @@ impl InspectorState {
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<LiveUpdate> {
         self.tx.subscribe()
+    }
+}
+
+/// Returns `true` when `topic` follows the Chronos Dead-Letter Queue suffix convention (`*.dlq`).
+#[must_use]
+pub fn is_dlq_topic(topic: &str) -> bool {
+    std::path::Path::new(topic)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dlq"))
+}
+
+/// Extracts Chronos DLQ metadata from a Kafka header map.
+///
+/// Supports both `chronos_dlq_*` headers and `x-chronos-dlq-*` headers emitted by
+/// `chronos-broker-kafka`.
+#[must_use]
+pub fn extract_dlq_metadata(headers: &Map<String, Value>) -> DlqMetadata {
+    let get_str = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .find_map(|k| headers.get(*k).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+
+    let original_topic = get_str(&["chronos_dlq_original_topic", "x-chronos-dlq-original-topic"]);
+    let error_reason = get_str(&[
+        "chronos_dlq_error_reason",
+        "x-chronos-dlq-reason",
+        "x-chronos-dlq-error-reason",
+    ]);
+    let attempts = get_str(&["chronos_dlq_attempts", "x-chronos-dlq-attempts"])
+        .and_then(|v| v.parse::<u32>().ok());
+
+    DlqMetadata {
+        original_topic,
+        error_reason,
+        attempts,
     }
 }
 
@@ -469,5 +633,190 @@ pub fn extract_trace_id(traceparent: &str) -> Option<String> {
         Some(parts[1].to_owned())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn dlq_header_extraction_supports_chronos_and_x_headers() {
+        let mut h1 = Map::new();
+        h1.insert(
+            "chronos_dlq_original_topic".to_owned(),
+            Value::String("orders.events".to_owned()),
+        );
+        h1.insert(
+            "chronos_dlq_error_reason".to_owned(),
+            Value::String("inventory timeout".to_owned()),
+        );
+        h1.insert(
+            "chronos_dlq_attempts".to_owned(),
+            Value::String("3".to_owned()),
+        );
+
+        let meta1 = extract_dlq_metadata(&h1);
+        assert_eq!(meta1.original_topic.as_deref(), Some("orders.events"));
+        assert_eq!(meta1.error_reason.as_deref(), Some("inventory timeout"));
+        assert_eq!(meta1.attempts, Some(3));
+
+        let mut h2 = Map::new();
+        h2.insert(
+            "x-chronos-dlq-original-topic".to_owned(),
+            Value::String("payments.events".to_owned()),
+        );
+        h2.insert(
+            "x-chronos-dlq-reason".to_owned(),
+            Value::String("deserialization failed".to_owned()),
+        );
+        h2.insert(
+            "x-chronos-dlq-attempts".to_owned(),
+            Value::String("5".to_owned()),
+        );
+
+        let meta2 = extract_dlq_metadata(&h2);
+        assert_eq!(meta2.original_topic.as_deref(), Some("payments.events"));
+        assert_eq!(
+            meta2.error_reason.as_deref(),
+            Some("deserialization failed")
+        );
+        assert_eq!(meta2.attempts, Some(5));
+    }
+
+    #[test]
+    fn topic_metadata_marks_dlq_flag() {
+        let state = InspectorState::new("localhost:9092");
+        state.update_topics(vec![
+            ("orders.events".to_owned(), 6, true),
+            ("orders.events.dlq".to_owned(), 3, true),
+        ]);
+
+        let snap = state.snapshot();
+        assert_eq!(snap.topics.len(), 2);
+
+        let normal = snap
+            .topics
+            .iter()
+            .find(|t| t.name == "orders.events")
+            .expect("normal topic");
+        assert!(!normal.is_dlq);
+        assert_eq!(normal.partitions, 6);
+
+        let dlq = snap
+            .topics
+            .iter()
+            .find(|t| t.name == "orders.events.dlq")
+            .expect("dlq topic");
+        assert!(dlq.is_dlq);
+        assert_eq!(dlq.partitions, 3);
+    }
+
+    #[test]
+    fn record_cloudevent_retains_raw_record_for_replay() {
+        let state = InspectorState::new("localhost:9092");
+        let observed = state.record_cloudevent(RecordCloudEventInput {
+            topic: "orders.events.dlq".to_owned(),
+            partition: 1,
+            offset: 42,
+            partition_key: "order-123".to_owned(),
+            ce_id: "evt-abc".to_owned(),
+            ce_type: "com.example.order.created".to_owned(),
+            ce_source: "chronos://order-svc".to_owned(),
+            ce_subject: "order-123".to_owned(),
+            correlation_id: "corr-1".to_owned(),
+            traceparent: String::new(),
+            attributes: json!({}),
+            data_preview: "{\"id\":\"order-123\"}".to_owned(),
+            payload_bytes: 18,
+            dlq: DlqMetadata {
+                original_topic: Some("orders.events".to_owned()),
+                error_reason: Some("db unavailable".to_owned()),
+                attempts: Some(4),
+            },
+            raw_key: Some(b"order-123".to_vec()),
+            raw_payload: b"raw-bytes".to_vec(),
+            raw_headers: vec![(
+                "chronos_dlq_original_topic".to_owned(),
+                b"orders.events".to_vec(),
+            )],
+        });
+
+        assert!(observed.is_dlq);
+        assert_eq!(
+            observed.dlq_original_topic.as_deref(),
+            Some("orders.events")
+        );
+        assert_eq!(observed.dlq_error_reason.as_deref(), Some("db unavailable"));
+        assert_eq!(observed.dlq_attempts, Some(4));
+
+        let by_seq = state
+            .find_raw_record(Some(observed.seq), None)
+            .expect("raw record by seq");
+        assert_eq!(by_seq.payload, b"raw-bytes");
+        assert_eq!(by_seq.key.as_deref(), Some(b"order-123".as_slice()));
+
+        let by_id = state
+            .find_raw_record(None, Some("evt-abc"))
+            .expect("raw record by ce_id");
+        assert_eq!(by_id.seq, observed.seq);
+
+        state.clear();
+        assert!(state.find_raw_record(Some(observed.seq), None).is_none());
+    }
+
+    #[test]
+    fn filter_messages_for_node_matches_incoming_and_outgoing() {
+        let state = InspectorState::new("");
+        let _ = state.record_flow(IngestFlowRequest {
+            service: "gateway".to_owned(),
+            correlation_id: "c1".to_owned(),
+            traceparent: String::new(),
+            from: "gateway".to_owned(),
+            to: "order-svc".to_owned(),
+            protocol: "gRPC".to_owned(),
+            kind: "request".to_owned(),
+            summary: "CreateOrder".to_owned(),
+            duration_ms: Some(12),
+            payload: json!({}),
+        });
+        let _ = state.record_flow(IngestFlowRequest {
+            service: "order-svc".to_owned(),
+            correlation_id: "c1".to_owned(),
+            traceparent: String::new(),
+            from: "order-svc".to_owned(),
+            to: "kafka:orders.events".to_owned(),
+            protocol: "CloudEvent".to_owned(),
+            kind: "event".to_owned(),
+            summary: "OrderCreated".to_owned(),
+            duration_ms: None,
+            payload: json!({}),
+        });
+        let _ = state.record_flow(IngestFlowRequest {
+            service: "billing-svc".to_owned(),
+            correlation_id: "c2".to_owned(),
+            traceparent: String::new(),
+            from: "billing-svc".to_owned(),
+            to: "billing-db".to_owned(),
+            protocol: "WriteDB".to_owned(),
+            kind: "request".to_owned(),
+            summary: "InsertInvoice".to_owned(),
+            duration_ms: Some(4),
+            payload: json!({}),
+        });
+
+        let order_hops = state.filter_messages_for_node("order-svc");
+        assert_eq!(order_hops.len(), 2);
+        assert!(
+            order_hops
+                .iter()
+                .all(|m| m.from == "order-svc" || m.to == "order-svc")
+        );
+
+        let billing_hops = state.filter_messages_for_node("billing-db");
+        assert_eq!(billing_hops.len(), 1);
+        assert_eq!(billing_hops[0].from, "billing-svc");
     }
 }
