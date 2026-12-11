@@ -24,6 +24,7 @@ use ecommerce_contracts::ORDERS_EVENTS_TOPIC;
 use ecommerce_contracts::events::v1::OrderLifecycleIntegrationEvent;
 use ecommerce_contracts::inventory::v1::{GetStockRequest, SeedStockRequest};
 use ecommerce_contracts::order::v1::{GetOrderRequest, PlaceOrderRequest};
+use ecommerce_contracts::telemetry::RemoteTelemetryLayer;
 use ecommerce_flow_inspector::cluster::EcommerceCluster;
 use ecommerce_flow_inspector::telemetry::{TelemetryHub, TracingFlowLayer};
 use ecommerce_flow_inspector::ui::{
@@ -47,11 +48,15 @@ const PAYMENT_LIMIT_CENTS: u64 = 50_000; // $500.00 max charge
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let telemetry = Arc::new(TelemetryHub::new());
+    let otlp_url = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
         .with(filter)
         .with(tracing_subscriber::fmt::layer())
         .with(TracingFlowLayer::new(Arc::clone(&telemetry)))
+        .with(RemoteTelemetryLayer::new("flow-inspector", None, otlp_url))
         .init();
 
     let args: Vec<String> = std::env::args().collect();

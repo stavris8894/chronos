@@ -22,12 +22,7 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    ecommerce_contracts::telemetry::init_service_tracing("payment-svc");
 
     let addr: SocketAddr = std::env::var("PAYMENT_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:50052".to_owned())

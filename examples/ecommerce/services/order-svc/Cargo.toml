@@ -18,7 +18,7 @@ chronos-grpc.workspace = true
 chronos-proto.workspace = true
 chronos-saga.workspace = true
 chronos-store-pg.workspace = true
-ecommerce-contracts = { path = "../../contracts" }
+ecommerce-contracts = { path = "../../contracts", features = ["telemetry"] }
 prost.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true

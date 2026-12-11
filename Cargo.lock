@@ -520,9 +520,15 @@ version = "0.1.0"
 dependencies = [
  "chronos-core",
  "prost",
+ "serde",
+ "serde_json",
+ "tokio",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

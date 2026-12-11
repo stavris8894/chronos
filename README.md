@@ -1,5 +1,10 @@
 # Chronos
 
+[![CI](https://github.com/stavris8894/chronos/actions/workflows/ci.yml/badge.svg)](https://github.com/stavris8894/chronos/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/chronos-core.svg)](https://crates.io/crates/chronos-core)
+[![Docs.rs](https://docs.rs/chronos-core/badge.svg)](https://docs.rs/chronos-core)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+
 An **Event-Driven Architecture (EDA)**, **CQRS**, **Event Sourcing**, and **Stateful Saga** framework for Rust microservices — built with **Protocol Buffers** (`prost` + `tonic`) and **CNCF CloudEvents v1.0** as the unified wire and storage contract across gRPC, Kafka, and PostgreSQL.
 
 ## Key Features
@@ -72,12 +77,12 @@ Pick only the crates your service needs:
 
 ```toml
 [dependencies]
-chronos-proto = { path = "crates/chronos-proto" }
-chronos-core = { path = "crates/chronos-core" }
-chronos-store-pg = { path = "crates/chronos-store-pg" }       # PostgreSQL Write & Read DBs
-chronos-broker-kafka = { path = "crates/chronos-broker-kafka" } # Kafka / Redpanda CloudEvents
-chronos-grpc = { path = "crates/chronos-grpc" }               # tonic interceptors & status mapping
-chronos-saga = { path = "crates/chronos-saga" }               # Stateful Saga orchestrator
+chronos-proto = "0.1"
+chronos-core = "0.1"
+chronos-store-pg = "0.1"       # PostgreSQL Write & Read DBs
+chronos-broker-kafka = "0.1"   # Kafka / Redpanda CloudEvents
+chronos-grpc = "0.1"           # tonic interceptors & status mapping
+chronos-saga = "0.1"           # Stateful Saga orchestrator
 
 prost = "0.14"
 sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }

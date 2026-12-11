@@ -22,6 +22,8 @@ services:
     environment:
       INVENTORY_ADDR: "0.0.0.0:50051"
       INVENTORY_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/inventory_db"
+      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
     ports:
       - "50051:50051"
@@ -38,6 +40,8 @@ services:
       PAYMENT_ADDR: "0.0.0.0:50052"
       PAYMENT_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/payment_db"
       PAYMENT_LIMIT_CENTS: "50000"
+      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
     ports:
       - "50052:50052"
@@ -63,6 +67,8 @@ services:
       ORDER_WRITE_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/order_write_db"
       ORDER_READ_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/order_read_db"
       CHRONOS_KAFKA_BROKERS: "redpanda:9092"
+      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
     ports:
       - "50053:50053"
@@ -81,6 +87,8 @@ services:
       NOTIFICATION_DB_URL: "postgres://chronos:chronos_dev_password@postgres:5432/notification_db"
       CHRONOS_KAFKA_BROKERS: "redpanda:9092"
       NOTIFICATION_GROUP_ID: "notification-svc"
+      FLOW_INSPECTOR_URL: "http://flow-inspector:3000"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
 
   # Interactive Flow Inspector Web UI (`http://localhost:3000`) — ZERO direct DB access!
@@ -102,6 +110,7 @@ services:
       INVENTORY_URL: "http://inventory-svc:50051"
       ORDER_URL: "http://order-svc:50053"
       CHRONOS_KAFKA_BROKERS: "redpanda:9092"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
       RUST_LOG: "info"
     ports:
       - "3000:3000"

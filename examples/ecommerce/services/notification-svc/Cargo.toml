@@ -16,7 +16,7 @@ chronos-broker-kafka.workspace = true
 chronos-core.workspace = true
 chronos-proto.workspace = true
 chronos-store-pg.workspace = true
-ecommerce-contracts = { path = "../../contracts" }
+ecommerce-contracts = { path = "../../contracts", features = ["telemetry"] }
 sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -23,6 +23,7 @@ use ecommerce_contracts::inventory::v1::{GetStockRequest, SeedStockRequest};
 use ecommerce_contracts::order::v1::{
     GetOrderRequest, ListOrdersRequest, PlaceOrderRequest, RebuildReadModelRequest,
 };
+use ecommerce_contracts::telemetry::IngestFlowEvent;
 use notification_svc::NotificationHandler;
 use order_svc::projection::ORDER_SUMMARY_PROJECTION_NAME;
 use serde::{Deserialize, Serialize};
@@ -190,7 +191,13 @@ impl MessageHandler for TrackingNotificationHandler {
         let ce = &message.event;
         let corr = attr_str(ce, ATTR_CORRELATION_ID).unwrap_or_default();
         let traceparent = attr_str(ce, ATTR_TRACEPARENT).unwrap_or_default();
-        self.inner.handle(message).await?;
+        // In standalone/in-process mode (`observed_log` is `None`), run `NotificationHandler`
+        // directly so it emits the `kafka -> notification-svc` flow event locally.
+        // In distributed Docker mode (`observed_log` is `Some`), the standalone `notification-svc`
+        // container runs `NotificationHandler` and ships that hop via `/api/telemetry/ingest`.
+        if self.observed_log.is_none() {
+            self.inner.handle(message).await?;
+        }
         self.stats.record_processed(&ce.id, corr, traceparent).await;
 
         if let Some(log) = &self.observed_log {
@@ -604,6 +611,10 @@ where
         .route("/js/{file}", get(serve_script))
         .route("/api/events", get(stream_events::<S, C, P, I>))
         .route("/api/state", get(get_state::<S, C, P, I>))
+        .route(
+            "/api/telemetry/ingest",
+            post(action_ingest_telemetry::<S, C, P, I>),
+        )
         .route("/api/actions/seed", post(action_seed::<S, C, P, I>))
         .route(
             "/api/actions/place-order",
@@ -623,6 +634,24 @@ where
         )
         .route("/api/actions/clear", post(action_clear::<S, C, P, I>))
         .with_state(state)
+}
+
+async fn action_ingest_telemetry<S, C, P, I>(
+    State(state): State<Arc<UiState<S, C, P, I>>>,
+    Json(event): Json<IngestFlowEvent>,
+) -> StatusCode {
+    state.telemetry.record(
+        event.correlation_id,
+        event.traceparent,
+        event.from,
+        event.to,
+        event.protocol,
+        event.kind,
+        event.summary,
+        event.duration_ms,
+        event.payload,
+    );
+    StatusCode::ACCEPTED
 }
 
 async fn serve_index() -> Html<&'static str> {
