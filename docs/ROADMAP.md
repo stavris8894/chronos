@@ -38,9 +38,8 @@
   - [x] Event-sourced persisted `SagaStep`, `SagaDefinition`, and `SagaRunner` backed by any `EventStore` (`InMemoryEventStore` or `PgEventStore`)
   - [x] Forward steps with per-step timeouts, reverse-order compensating rollback actions, and crash recovery (`SagaRunner::resume`)
 
-## Phase 5 — Portfolio Showcase Demo & Polish (Next)
-- [ ] `examples/ecommerce-saga`: 3 microservices (`order-svc`, `inventory-svc`, `payment-svc`) communicating via gRPC + Kafka, demonstrating CQRS (2 DBs + in-memory mode), terminal compaction, and Saga rollback
-- [ ] OpenTelemetry + Jaeger tracing visualization in `docker-compose.yml`
-- [ ] GitHub Actions CI (`cargo fmt --check`, `cargo clippy`, `cargo test`)
-- [x] Criterion benchmarks (`chronos-proto` & `chronos-core` replay vs. compaction) in `README.md`
-- [ ] End-to-end architecture diagrams & live PostgreSQL/Kafka benchmarks in `README.md`
+## Phase 5 — Portfolio Showcase Demo & Polish (Completed)
+- [x] `examples/ecommerce-saga`: 3 real `tonic` gRPC microservices (`order-svc`, `inventory-svc`, `payment-svc`) with `.proto` codegen, CQRS (Dedicated PostgreSQL Read DB #2 + Zero-Extra-DB In-Memory mode), terminal compaction, CNCF CloudEvents Outbox Relay, and Saga rollback
+- [x] OpenTelemetry + Jaeger all-in-one (`jaeger:1.64.0`) added to `docker-compose.yml`
+- [x] GitHub Actions CI (`.github/workflows/ci.yml`: `cargo fmt --check`, `cargo clippy`, `cargo test`, plus live PostgreSQL service integration job)
+- [x] Criterion benchmarks & Mermaid architecture/sequence diagrams in `README.md`

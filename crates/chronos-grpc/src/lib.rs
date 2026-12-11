@@ -20,8 +20,7 @@ pub use status::{IntoGrpcStatus, ResultGrpcExt, chronos_error_to_status};
 /// Convenient re-exports for Chronos gRPC services and clients.
 pub mod prelude {
     pub use crate::interceptor::{
-        ClientMetadataInterceptor, ServerMetadataInterceptor, current_metadata,
-        with_metadata_scope,
+        ClientMetadataInterceptor, ServerMetadataInterceptor, current_metadata, with_metadata_scope,
     };
     pub use crate::metadata::{
         ChronosRequestExt, HEADER_CAUSATION_ID, HEADER_CORRELATION_ID, HEADER_CUSTOM_PREFIX,

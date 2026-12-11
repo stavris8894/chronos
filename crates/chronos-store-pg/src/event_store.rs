@@ -24,8 +24,7 @@ use crate::convert::{
 /// Canonical pre-1.0 Write-DB DDL embedded at compile time.
 pub const WRITE_SCHEMA_SQL: &str = include_str!("../schema/write.sql");
 
-const DROP_WRITE_SCHEMA_SQL: &str =
-    "DROP TABLE IF EXISTS chronos_inbox, chronos_outbox, chronos_snapshots, chronos_events, chronos_streams CASCADE;";
+const DROP_WRITE_SCHEMA_SQL: &str = "DROP TABLE IF EXISTS chronos_inbox, chronos_outbox, chronos_snapshots, chronos_events, chronos_streams CASCADE;";
 
 /// Default PostgreSQL `LISTEN/NOTIFY` channel notified whenever new events are committed.
 pub const DEFAULT_NOTIFY_CHANNEL: &str = "chronos_events";

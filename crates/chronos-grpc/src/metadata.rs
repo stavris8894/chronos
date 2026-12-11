@@ -113,11 +113,13 @@ fn insert_ascii_header(
     name: &str,
     value: &str,
 ) -> Result<(), ChronosError> {
-    let key: AsciiMetadataKey = name.parse().map_err(|err| {
-        ChronosError::Domain(format!("invalid gRPC header name `{name}`: {err}"))
-    })?;
+    let key: AsciiMetadataKey = name
+        .parse()
+        .map_err(|err| ChronosError::Domain(format!("invalid gRPC header name `{name}`: {err}")))?;
     let val: MetadataValue<tonic::metadata::Ascii> = value.parse().map_err(|err| {
-        ChronosError::Domain(format!("invalid ASCII gRPC header value for `{name}`: {err}"))
+        ChronosError::Domain(format!(
+            "invalid ASCII gRPC header value for `{name}`: {err}"
+        ))
     })?;
     headers.insert(key, val);
     Ok(())

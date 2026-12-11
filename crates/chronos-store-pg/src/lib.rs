@@ -17,9 +17,7 @@ pub mod read_store;
 pub mod worker;
 
 pub use checkpoint_store::{PgCheckpointStore, READ_SCHEMA_SQL};
-pub use event_store::{
-    DEFAULT_NOTIFY_CHANNEL, PgEventStore, PgEventStoreConfig, WRITE_SCHEMA_SQL,
-};
+pub use event_store::{DEFAULT_NOTIFY_CHANNEL, PgEventStore, PgEventStoreConfig, WRITE_SCHEMA_SQL};
 pub use inbox_store::PgInboxStore;
 pub use read_store::PgProtoReadStore;
 pub use worker::{PgProjectionWorker, PgProjectionWorkerConfig};

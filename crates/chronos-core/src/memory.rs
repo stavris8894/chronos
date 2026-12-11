@@ -154,7 +154,11 @@ impl EventStore for InMemoryEventStore {
             recorded_events.push(envelope);
         }
 
-        guard.streams.entry(key.clone()).or_default().extend(appended_seqs);
+        guard
+            .streams
+            .entry(key.clone())
+            .or_default()
+            .extend(appended_seqs);
         guard.versions.insert(key, next_version);
 
         let mut queued_outbox = Vec::with_capacity(outbox.len());
@@ -214,12 +218,14 @@ impl EventStore for InMemoryEventStore {
         );
         let mut guard = self.inner.write().await;
 
-        let seqs = guard.streams.get(&key).cloned().ok_or_else(|| {
-            ChronosError::NotFound {
+        let seqs = guard
+            .streams
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| ChronosError::NotFound {
                 aggregate_type: snapshot.aggregate_type.clone(),
                 aggregate_id: snapshot.aggregate_id.clone(),
-            }
-        })?;
+            })?;
 
         let mut to_compact: Vec<u64> = Vec::new();
         let mut remaining: Vec<u64> = Vec::new();
@@ -513,7 +519,9 @@ impl BrokerPublisher for InMemoryBroker {
         let mut guard = self.inner.write().await;
         if guard.fail_next_publishes > 0 {
             guard.fail_next_publishes -= 1;
-            return Err(ChronosError::Broker("simulated transient broker failure".to_owned()));
+            return Err(ChronosError::Broker(
+                "simulated transient broker failure".to_owned(),
+            ));
         }
         guard.published.push(envelope.clone());
         Ok(())

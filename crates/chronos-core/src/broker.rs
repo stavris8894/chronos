@@ -287,9 +287,7 @@ where
                         .await?;
                     debug!(
                         consumer_group = self.consumer_group,
-                        message_id,
-                        attempts,
-                        "message processed and recorded in inbox"
+                        message_id, attempts, "message processed and recorded in inbox"
                     );
                     return Ok(ProcessingOutcome::Processed { attempts });
                 }

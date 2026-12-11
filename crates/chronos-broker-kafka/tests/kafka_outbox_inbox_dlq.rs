@@ -177,10 +177,7 @@ async fn outbox_relay_kafka_consumer_inbox_and_dlq_end_to_end() {
             reason_found = Some(String::from_utf8_lossy(val).into_owned());
         }
     }
-    assert_eq!(
-        reason_found.as_deref(),
-        Some("rejected by business rule")
-    );
+    assert_eq!(reason_found.as_deref(), Some("rejected by business rule"));
 
     // Wait briefly so duplicate redelivery of `ord-good` also passes through the worker.
     tokio::time::sleep(Duration::from_millis(500)).await;

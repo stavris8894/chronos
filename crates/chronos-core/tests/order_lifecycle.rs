@@ -120,9 +120,17 @@ struct Order {
 }
 
 enum OrderCommand {
-    Create { customer_id: String },
-    AddItem { sku: String, price_cents: u64 },
-    Complete { order_id: String, receipt_id: String },
+    Create {
+        customer_id: String,
+    },
+    AddItem {
+        sku: String,
+        price_cents: u64,
+    },
+    Complete {
+        order_id: String,
+        receipt_id: String,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -392,7 +400,10 @@ async fn full_lifecycle_projection_outbox_and_safe_terminal_compaction() {
     assert_eq!(ce.spec_version, SPEC_VERSION);
     assert_eq!(ce.r#type, "ecommerce.integration.v1.OrderCompleted");
     assert_eq!(attr_str(ce, ATTR_SUBJECT), Some("ord-1"));
-    assert_eq!(attr_str(ce, ATTR_DATACONTENTTYPE), Some(PROTOBUF_CONTENT_TYPE));
+    assert_eq!(
+        attr_str(ce, ATTR_DATACONTENTTYPE),
+        Some(PROTOBUF_CONTENT_TYPE)
+    );
     assert_eq!(attr_str(ce, ATTR_CORRELATION_ID), Some("corr-order-1"));
     let decoded_ext: OrderCompletedIntegration =
         decode_data(ce).expect("decode external CloudEvent payload");
@@ -406,12 +417,18 @@ async fn full_lifecycle_projection_outbox_and_safe_terminal_compaction() {
 
     // Explicit safe compaction should also refuse until projections catch up.
     let blocked = handler.compact("ord-1", false).await;
-    assert!(matches!(blocked, Err(ChronosError::CompactionBlocked { .. })));
+    assert!(matches!(
+        blocked,
+        Err(ChronosError::CompactionBlocked { .. })
+    ));
 
     // 3. Run automatic projection -> Read Model is populated!
     let applied = runner.catch_up(100).await.expect("catch up projections");
     assert_eq!(applied, 3);
-    let view = read_store.get(&"ord-1".to_owned()).await.expect("view exists");
+    let view = read_store
+        .get(&"ord-1".to_owned())
+        .await
+        .expect("view exists");
     assert_eq!(
         view,
         OrderSummaryView {
@@ -747,10 +764,7 @@ async fn domain_error_rejects_command_without_persisting_events_or_outbox() {
     assert!(matches!(err, ChronosError::Domain(_)));
 
     assert_eq!(store.stream_event_count("order", "ord-invalid").await, 0);
-    assert_eq!(
-        store.pending_outbox(10).await.expect("outbox").len(),
-        0
-    );
+    assert_eq!(store.pending_outbox(10).await.expect("outbox").len(), 0);
 }
 
 #[tokio::test]

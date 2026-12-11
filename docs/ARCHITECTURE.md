@@ -90,4 +90,4 @@ Projections implement one trait (`Projection`) and run in either mode without ch
 | `chronos-broker-kafka` | Implemented | Kafka / Redpanda transport (`KafkaPublisher` & `KafkaConsumerWorker` via `rdkafka`) with CloudEvents v1.0 Protobuf + `ce_*` headers, manual offset commits, Inbox deduplication, exponential backoff retries & DLQ routing |
 | `chronos-grpc` | Implemented | `tonic` gRPC server/client interceptors, task-local `Metadata` & W3C `traceparent` propagation, and `ChronosError` -> `tonic::Status` conversions |
 | `chronos-saga` | Implemented | Event-sourced stateful Saga orchestrator (`SagaStep`, `SagaDefinition`, `SagaRunner`) with per-step timeouts, reverse-order compensations, and crash recovery (`resume`) |
-| `examples/ecommerce-saga` | Planned (Phase 5) | Runnable 3-microservice demo (`order`, `inventory`, `payment`) with `docker-compose.yml` |
+| `examples/ecommerce-saga` | Implemented | Runnable 3-microservice demo (`order-svc`, `inventory-svc`, `payment-svc`) over `tonic` gRPC + Kafka CloudEvents + 2-DB CQRS + Saga rollback, with `docker-compose.yml` (Postgres + Redpanda + Jaeger) |

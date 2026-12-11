@@ -446,8 +446,7 @@ async fn saga_persists_and_rolls_back_in_live_postgresql() {
     let saga = SagaDefinition::<CheckoutContext>::new("pg_checkout")
         .step(RecordingStep::ok("reserve_inventory", Arc::clone(&log)))
         .step(
-            RecordingStep::ok("charge_payment", Arc::clone(&log))
-                .failing_forward("card declined"),
+            RecordingStep::ok("charge_payment", Arc::clone(&log)).failing_forward("card declined"),
         );
 
     let outcome = runner

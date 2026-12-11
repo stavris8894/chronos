@@ -66,7 +66,11 @@ struct LedgerAccount {
 }
 
 enum LedgerCommand {
-    Credit { amount: i64, emit_external: bool, account_id: String },
+    Credit {
+        amount: i64,
+        emit_external: bool,
+        account_id: String,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -95,7 +99,9 @@ impl Aggregate for LedgerAccount {
                 if amount == 0 {
                     return Err(LedgerError::InvalidAmount);
                 }
-                let internal = vec![LedgerEvent { delta_cents: amount }];
+                let internal = vec![LedgerEvent {
+                    delta_cents: amount,
+                }];
                 if emit_external {
                     let external = vec![LedgerIntegrationEvent {
                         account_id,

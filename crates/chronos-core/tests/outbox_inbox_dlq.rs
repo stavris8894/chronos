@@ -265,7 +265,10 @@ async fn transient_errors_retry_with_exponential_backoff_and_succeed() {
     );
 
     let msg = sample_incoming("evt-retry-ok", "ord-11");
-    let outcome = processor.process(&msg).await.expect("succeeds on attempt 3");
+    let outcome = processor
+        .process(&msg)
+        .await
+        .expect("succeeds on attempt 3");
     assert_eq!(outcome, ProcessingOutcome::Processed { attempts: 3 });
     assert_eq!(handler.invocations.load(Ordering::SeqCst), 3);
     assert_eq!(dlq.dead_letters().await.len(), 0);
@@ -354,5 +357,8 @@ async fn permanent_handler_error_routes_immediately_to_dlq_without_retrying() {
         }
     );
     assert_eq!(handler.invocations.load(Ordering::SeqCst), 1);
-    assert_eq!(dlq.dead_letters().await[0].error_reason, "invalid payment payload");
+    assert_eq!(
+        dlq.dead_letters().await[0].error_reason,
+        "invalid payment payload"
+    );
 }

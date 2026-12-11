@@ -157,7 +157,10 @@ where
                 ChronosError::Store(format!("projection `{projection_name}` is not registered"))
             })?;
 
-        info!(projection = projection_name, "rebuilding projection from sequence 0");
+        info!(
+            projection = projection_name,
+            "rebuilding projection from sequence 0"
+        );
         projection.reset().await?;
         self.checkpoints.set_checkpoint(projection_name, 0).await?;
 

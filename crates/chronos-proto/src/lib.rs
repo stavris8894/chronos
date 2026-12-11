@@ -50,7 +50,9 @@ pub mod cloudevents {
     pub use crate::generated::io::cloudevents::v1;
 
     use self::v1::CloudEvent;
-    use self::v1::cloud_event::{self, CloudEventAttributeValue, cloud_event_attribute_value::Attr};
+    use self::v1::cloud_event::{
+        self, CloudEventAttributeValue, cloud_event_attribute_value::Attr,
+    };
 
     /// `CloudEvents` specification version emitted by Chronos.
     pub const SPEC_VERSION: &str = "1.0";
@@ -410,7 +412,9 @@ mod tests {
 
     #[test]
     fn decode_proto_returns_typed_error_on_corrupt_bytes() {
-        let bad_bytes = [0xFF_u8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        let bad_bytes = [
+            0xFF_u8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
         let err = decode_proto::<SampleIntegrationEvent>(&bad_bytes)
             .expect_err("corrupt wire bytes must fail decoding");
         assert!(matches!(err, ProtoError::Decode { .. }));

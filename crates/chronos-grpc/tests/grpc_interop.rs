@@ -58,7 +58,10 @@ fn server_interceptor_mints_correlation_id_when_missing_and_attaches_extension()
     let intercepted = server_interceptor
         .call(incoming)
         .expect("server interceptor preserves caller id");
-    assert_eq!(intercepted.chronos_metadata().correlation_id, "caller-corr-99");
+    assert_eq!(
+        intercepted.chronos_metadata().correlation_id,
+        "caller-corr-99"
+    );
 }
 
 #[tokio::test]
@@ -166,5 +169,8 @@ fn chronos_errors_map_to_idiomatic_grpc_status_codes() {
 
     // ResultGrpcExt ergonomic `?` helper.
     let res: Result<(), ChronosError> = Err(ChronosError::Domain("bad state".into()));
-    assert_eq!(res.map_grpc_err().expect_err("err").code(), Code::FailedPrecondition);
+    assert_eq!(
+        res.map_grpc_err().expect_err("err").code(),
+        Code::FailedPrecondition
+    );
 }

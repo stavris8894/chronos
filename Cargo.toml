@@ -7,6 +7,7 @@ members = [
     "crates/chronos-broker-kafka",
     "crates/chronos-grpc",
     "crates/chronos-saga",
+    "examples/ecommerce-saga",
 ]
 
 [workspace.package]
@@ -19,6 +20,10 @@ license = "MIT OR Apache-2.0"
 # Internal crates
 chronos-proto = { path = "crates/chronos-proto" }
 chronos-core = { path = "crates/chronos-core" }
+chronos-store-pg = { path = "crates/chronos-store-pg" }
+chronos-broker-kafka = { path = "crates/chronos-broker-kafka" }
+chronos-grpc = { path = "crates/chronos-grpc" }
+chronos-saga = { path = "crates/chronos-saga" }
 
 # Async runtime & traits
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -29,6 +34,9 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rdkafka = { version = "0.37", default-features = false, features = ["tokio", "libz"] }
 tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Protobuf
 prost = "0.14"

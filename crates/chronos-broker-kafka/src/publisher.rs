@@ -89,9 +89,9 @@ impl KafkaPublisher {
             client_cfg.set(key, value);
         }
 
-        let producer: FutureProducer = client_cfg
-            .create()
-            .map_err(|err| ChronosError::Broker(format!("failed to create Kafka producer: {err}")))?;
+        let producer: FutureProducer = client_cfg.create().map_err(|err| {
+            ChronosError::Broker(format!("failed to create Kafka producer: {err}"))
+        })?;
 
         Ok(Self {
             producer,

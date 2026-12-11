@@ -356,7 +356,10 @@ async fn connect_and_reset_dbs() -> (PgEventStore, PgCheckpointStore, PgPool) {
     let checkpoints = PgCheckpointStore::new(read_pool.clone());
 
     // Pre-1.0 schema workflow: drop & recreate cleanly instead of incremental migrations.
-    write_store.reset_schema().await.expect("reset write schema");
+    write_store
+        .reset_schema()
+        .await
+        .expect("reset write schema");
     checkpoints.reset_schema().await.expect("reset read schema");
 
     (write_store, checkpoints, read_pool)

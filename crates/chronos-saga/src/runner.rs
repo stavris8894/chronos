@@ -228,13 +228,13 @@ where
     where
         Ctx: Message + Default + Clone + Send + Sync + 'static,
     {
-        let state = self
-            .load_state(definition, saga_id)
-            .await?
-            .ok_or_else(|| ChronosError::NotFound {
-                aggregate_type: definition.aggregate_type(),
-                aggregate_id: saga_id.to_owned(),
-            })?;
+        let state =
+            self.load_state(definition, saga_id)
+                .await?
+                .ok_or_else(|| ChronosError::NotFound {
+                    aggregate_type: definition.aggregate_type(),
+                    aggregate_id: saga_id.to_owned(),
+                })?;
 
         info!(
             saga_type = definition.saga_type(),
@@ -322,7 +322,11 @@ where
                 )
                 .await?;
             state.completed_steps.push(step_name.to_owned());
-            debug!(saga_id = state.saga_id, step = step_name, "saga step succeeded");
+            debug!(
+                saga_id = state.saga_id,
+                step = step_name,
+                "saga step succeeded"
+            );
         }
 
         let completed_event = SagaJournalEvent {

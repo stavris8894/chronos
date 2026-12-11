@@ -1,0 +1,33 @@
+[package]
+name = "ecommerce-saga"
+description = "Chronos portfolio showcase: 3 microservices (order-svc, inventory-svc, payment-svc) using gRPC, Kafka CloudEvents, CQRS (2 DBs + In-Memory), Safe Compaction, and Stateful Saga Rollback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+chronos-proto.workspace = true
+chronos-core.workspace = true
+chronos-store-pg.workspace = true
+chronos-broker-kafka.workspace = true
+chronos-grpc.workspace = true
+chronos-saga.workspace = true
+
+async-trait.workspace = true
+prost.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true

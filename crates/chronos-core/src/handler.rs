@@ -87,7 +87,10 @@ where
     /// Returns `(aggregate, current_version)` where `current_version == 0` means the
     /// aggregate does not exist yet.
     pub async fn load(&self, aggregate_id: &str) -> Result<(A, u64), ChronosError> {
-        let loaded = self.store.load_stream(A::AGGREGATE_TYPE, aggregate_id).await?;
+        let loaded = self
+            .store
+            .load_stream(A::AGGREGATE_TYPE, aggregate_id)
+            .await?;
 
         let mut aggregate = match loaded.snapshot {
             Some(snap) => {
@@ -281,11 +284,7 @@ where
     }
 }
 
-fn build_snapshot<A: Aggregate>(
-    aggregate: &A,
-    aggregate_id: &str,
-    version: u64,
-) -> SnapshotRecord {
+fn build_snapshot<A: Aggregate>(aggregate: &A, aggregate_id: &str, version: u64) -> SnapshotRecord {
     let proto_state = aggregate.to_snapshot();
     SnapshotRecord {
         aggregate_type: A::AGGREGATE_TYPE.to_owned(),

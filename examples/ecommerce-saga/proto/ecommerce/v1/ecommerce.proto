@@ -1,0 +1,231 @@
+syntax = "proto3";
+
+package ecommerce.v1;
+
+// ===========================================================================
+// 1. Inventory Service (Zero-Extra-DB In-Memory Event Sourcing + gRPC)
+// ===========================================================================
+
+service InventoryService {
+  rpc SeedStock(SeedStockRequest) returns (StockResponse);
+  rpc ReserveStock(ReserveStockRequest) returns (ReserveStockResponse);
+  rpc ReleaseStock(ReleaseStockRequest) returns (StockResponse);
+  rpc GetStock(GetStockRequest) returns (StockResponse);
+}
+
+message SeedStockRequest {
+  string sku = 1;
+  uint32 quantity = 2;
+}
+
+message ReserveStockRequest {
+  string sku = 1;
+  string order_id = 2;
+  uint32 quantity = 3;
+}
+
+message ReserveStockResponse {
+  string reservation_id = 1;
+  uint32 remaining_available = 2;
+}
+
+message ReleaseStockRequest {
+  string sku = 1;
+  string order_id = 2;
+  uint32 quantity = 3;
+}
+
+message GetStockRequest {
+  string sku = 1;
+}
+
+message StockResponse {
+  string sku = 1;
+  uint32 available = 2;
+  uint32 reserved = 3;
+}
+
+// Internal Inventory Domain Events & Snapshot
+message InventoryDomainEvent {
+  oneof kind {
+    StockSeeded seeded = 1;
+    StockReserved reserved = 2;
+    StockReleased released = 3;
+  }
+}
+
+message StockSeeded {
+  uint32 quantity = 1;
+}
+
+message StockReserved {
+  string order_id = 1;
+  uint32 quantity = 2;
+}
+
+message StockReleased {
+  string order_id = 1;
+  uint32 quantity = 2;
+}
+
+message InventorySnapshot {
+  uint32 available = 1;
+  uint32 reserved = 2;
+}
+
+// ===========================================================================
+// 2. Payment Service (Event-Sourced Aggregate + gRPC)
+// ===========================================================================
+
+service PaymentService {
+  rpc ChargePayment(ChargePaymentRequest) returns (ChargePaymentResponse);
+  rpc RefundPayment(RefundPaymentRequest) returns (RefundPaymentResponse);
+}
+
+message ChargePaymentRequest {
+  string payment_id = 1;
+  string order_id = 2;
+  string customer_id = 3;
+  uint64 amount_cents = 4;
+}
+
+message ChargePaymentResponse {
+  string payment_id = 1;
+  string status = 2;
+}
+
+message RefundPaymentRequest {
+  string payment_id = 1;
+  string reason = 2;
+}
+
+message RefundPaymentResponse {
+  string payment_id = 1;
+  string status = 2;
+}
+
+// Internal Payment Domain Events & Snapshot
+message PaymentDomainEvent {
+  oneof kind {
+    PaymentCharged charged = 1;
+    PaymentRefunded refunded = 2;
+  }
+}
+
+message PaymentCharged {
+  string order_id = 1;
+  string customer_id = 2;
+  uint64 amount_cents = 3;
+}
+
+message PaymentRefunded {
+  string reason = 1;
+}
+
+message PaymentSnapshot {
+  string order_id = 1;
+  string customer_id = 2;
+  uint64 amount_cents = 3;
+  bool charged = 4;
+  bool refunded = 5;
+}
+
+// ===========================================================================
+// 3. Order Service (CQRS Read Model + Terminal Compaction + CloudEvents Outbox)
+// ===========================================================================
+
+service OrderService {
+  rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse);
+  rpc GetOrder(GetOrderRequest) returns (OrderSummaryView);
+}
+
+message PlaceOrderRequest {
+  string order_id = 1;
+  string customer_id = 2;
+  string sku = 3;
+  uint32 quantity = 4;
+  uint64 total_cents = 5;
+}
+
+message PlaceOrderResponse {
+  string order_id = 1;
+  string status = 2;
+  string detail = 3;
+  uint64 write_db_event_count = 4;
+}
+
+message GetOrderRequest {
+  string order_id = 1;
+}
+
+// Internal Order Domain Events & Snapshot
+message OrderDomainEvent {
+  oneof kind {
+    OrderCreated created = 1;
+    OrderConfirmed confirmed = 2;
+    OrderCancelled cancelled = 3;
+  }
+}
+
+message OrderCreated {
+  string customer_id = 1;
+  string sku = 2;
+  uint32 quantity = 3;
+  uint64 total_cents = 4;
+}
+
+message OrderConfirmed {
+  string reservation_id = 1;
+  string payment_id = 2;
+}
+
+message OrderCancelled {
+  string reason = 1;
+}
+
+message OrderSnapshot {
+  string customer_id = 1;
+  string sku = 2;
+  uint32 quantity = 3;
+  uint64 total_cents = 4;
+  string status = 5;
+  string reservation_id = 6;
+  string payment_id = 7;
+  string cancel_reason = 8;
+}
+
+// Read Model View (materialized in Dedicated Read DB #2 OR InMemoryReadStore)
+message OrderSummaryView {
+  string order_id = 1;
+  string customer_id = 2;
+  string sku = 3;
+  uint32 quantity = 4;
+  uint64 total_cents = 5;
+  string status = 6;
+  string reservation_id = 7;
+  string payment_id = 8;
+  string cancel_reason = 9;
+}
+
+// External Integration Event (wrapped in CNCF CloudEvents v1.0 in Outbox -> Kafka)
+message OrderLifecycleIntegrationEvent {
+  string order_id = 1;
+  string customer_id = 2;
+  string status = 3;
+  uint64 total_cents = 4;
+  string detail = 5;
+}
+
+// ===========================================================================
+// 4. Checkout Saga Persisted Context
+// ===========================================================================
+
+message CheckoutSagaContext {
+  string order_id = 1;
+  string customer_id = 2;
+  string sku = 3;
+  uint32 quantity = 4;
+  uint64 total_cents = 5;
+  string reservation_id = 6;
+  string payment_id = 7;
+}

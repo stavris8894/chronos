@@ -107,9 +107,9 @@ where
             client_cfg.set(key, value);
         }
 
-        let consumer: StreamConsumer = client_cfg
-            .create()
-            .map_err(|err| ChronosError::Broker(format!("failed to create Kafka consumer: {err}")))?;
+        let consumer: StreamConsumer = client_cfg.create().map_err(|err| {
+            ChronosError::Broker(format!("failed to create Kafka consumer: {err}"))
+        })?;
 
         Ok(Self {
             consumer,
@@ -126,7 +126,9 @@ where
     pub async fn run(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), ChronosError> {
         let topic_refs: Vec<&str> = self.topics.iter().map(String::as_str).collect();
         self.consumer.subscribe(&topic_refs).map_err(|err| {
-            ChronosError::Broker(format!("failed to subscribe to topics {topic_refs:?}: {err}"))
+            ChronosError::Broker(format!(
+                "failed to subscribe to topics {topic_refs:?}: {err}"
+            ))
         })?;
 
         info!(
@@ -183,7 +185,10 @@ where
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
 
         let Some(raw_payload) = msg.payload() else {
-            warn!(topic, partition, offset, "skipping empty Kafka tombstone message");
+            warn!(
+                topic,
+                partition, offset, "skipping empty Kafka tombstone message"
+            );
             self.commit_offset(msg);
             return;
         };
