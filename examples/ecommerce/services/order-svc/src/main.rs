@@ -25,12 +25,7 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    ecommerce_contracts::telemetry::init_service_tracing("order-svc");
 
     let addr: SocketAddr = std::env::var("ORDER_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:50053".to_owned())
@@ -59,12 +54,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .connect(&read_url)
         .await?;
 
-    let store = Arc::new(PgEventStore::new(write_pool));
+    let store = Arc::new(PgEventStore::new(write_pool.clone()));
     let checkpoints = Arc::new(PgCheckpointStore::new(read_pool.clone()));
     store.init_schema().await?;
     checkpoints.init_schema().await?;
 
-    // Start background OutboxRelay when Kafka/Redpanda brokers are configured.
+    // Start background OutboxRelay under PostgreSQL advisory-lock leader election
+    // so multiple identical `order-svc` pods never publish duplicate outbox rows.
     let (_relay_shutdown_tx, relay_shutdown_rx) = watch::channel(false);
     if let Ok(brokers) = std::env::var("CHRONOS_KAFKA_BROKERS")
         && !brokers.is_empty()
@@ -72,13 +68,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let publisher = Arc::new(KafkaPublisher::new(
             &KafkaPublisherConfig::new(&brokers).client_id("order-svc-outbox"),
         )?);
-        let relay = OutboxRelay::new(Arc::clone(&store), publisher);
+        let relay = Arc::new(OutboxRelay::new(Arc::clone(&store), publisher));
+        let election = PgLeaderElection::new(write_pool, "order-svc:outbox-relay");
         info!(
             service = "order-svc",
-            brokers, "starting background OutboxRelay for CloudEvents v1.0"
+            brokers, "starting leader-elected OutboxRelay for CloudEvents v1.0"
         );
         tokio::spawn(async move {
-            let _ = relay.run(relay_shutdown_rx).await;
+            let _ = election
+                .run_as_leader(relay_shutdown_rx, |rx| {
+                    let relay = Arc::clone(&relay);
+                    async move { relay.run(rx).await }
+                })
+                .await;
         });
     }
 

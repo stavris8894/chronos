@@ -18,12 +18,7 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    ecommerce_contracts::telemetry::init_service_tracing("notification-svc");
 
     let brokers =
         std::env::var("CHRONOS_KAFKA_BROKERS").unwrap_or_else(|_| "localhost:19092".to_owned());
@@ -52,8 +47,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         RetryPolicy::default(),
     ));
 
+    let workers: usize = std::env::var("NOTIFICATION_WORKERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let start_offset = match std::env::var("NOTIFICATION_START_OFFSET")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "committed_or_earliest" | "committed-or-earliest" => StartOffset::CommittedOrEarliest,
+        "earliest" => StartOffset::Earliest,
+        "latest" => StartOffset::Latest,
+        _ => StartOffset::CommittedOrLatest,
+    };
+
     let worker = KafkaConsumerWorker::new(
-        &KafkaConsumerConfig::new(&brokers, &group_id, vec![ORDERS_EVENTS_TOPIC.to_owned()]),
+        &KafkaConsumerConfig::new(&brokers, &group_id, vec![ORDERS_EVENTS_TOPIC.to_owned()])
+            .workers(workers)
+            .start_offset(start_offset),
         processor,
         dlq_publisher,
         ".dlq",
@@ -64,6 +76,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         service = "notification-svc",
         brokers,
         group_id,
+        workers = worker.worker_count(),
+        ?start_offset,
         topic = ORDERS_EVENTS_TOPIC,
         "starting Kafka CloudEvents consumer"
     );

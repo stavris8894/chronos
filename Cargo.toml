@@ -7,12 +7,14 @@ members = [
     "crates/chronos-broker-kafka",
     "crates/chronos-grpc",
     "crates/chronos-saga",
+    "tools/chronos-inspector",
+    "examples/bank-account",
     "examples/ecommerce/contracts",
     "examples/ecommerce/services/inventory-svc",
     "examples/ecommerce/services/payment-svc",
     "examples/ecommerce/services/order-svc",
     "examples/ecommerce/services/notification-svc",
-    "examples/ecommerce/flow-inspector",
+    "examples/ecommerce/demo",
 ]
 
 [workspace.package]

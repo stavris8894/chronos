@@ -77,6 +77,23 @@ services:
       - "4317:4317"   # OTLP gRPC
       - "4318:4318"   # OTLP HTTP
 
+  # Standalone domain-agnostic Chronos Flow Inspector UI (`http://localhost:3000`)
+  # Dynamically discovers Kafka topics/CloudEvents and ingests Chronos flows + OTLP traces.
+  chronos-inspector:
+    build:
+      context: .
+      dockerfile: tools/chronos-inspector/Dockerfile
+    container_name: chronos-inspector
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    environment:
+      CHRONOS_INSPECTOR_BIND: "0.0.0.0:3000"
+      CHRONOS_KAFKA_BROKERS: "redpanda:9092"
+      RUST_LOG: "info"
+    ports:
+      - "3000:3000"
+
 configs:
   postgres_init_dbs:
     content: |

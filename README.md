@@ -1,5 +1,10 @@
 # Chronos
 
+[![CI](https://github.com/stavris8894/chronos/actions/workflows/ci.yml/badge.svg)](https://github.com/stavris8894/chronos/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/chronos-core.svg)](https://crates.io/crates/chronos-core)
+[![Docs.rs](https://docs.rs/chronos-core/badge.svg)](https://docs.rs/chronos-core)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+
 An **Event-Driven Architecture (EDA)**, **CQRS**, **Event Sourcing**, and **Stateful Saga** framework for Rust microservices — built with **Protocol Buffers** (`prost` + `tonic`) and **CNCF CloudEvents v1.0** as the unified wire and storage contract across gRPC, Kafka, and PostgreSQL.
 
 ## Key Features
@@ -72,12 +77,12 @@ Pick only the crates your service needs:
 
 ```toml
 [dependencies]
-chronos-proto = { path = "crates/chronos-proto" }
-chronos-core = { path = "crates/chronos-core" }
-chronos-store-pg = { path = "crates/chronos-store-pg" }       # PostgreSQL Write & Read DBs
-chronos-broker-kafka = { path = "crates/chronos-broker-kafka" } # Kafka / Redpanda CloudEvents
-chronos-grpc = { path = "crates/chronos-grpc" }               # tonic interceptors & status mapping
-chronos-saga = { path = "crates/chronos-saga" }               # Stateful Saga orchestrator
+chronos-proto = "0.1"
+chronos-core = "0.1"
+chronos-store-pg = "0.1"       # PostgreSQL Write & Read DBs
+chronos-broker-kafka = "0.1"   # Kafka / Redpanda CloudEvents
+chronos-grpc = "0.1"           # tonic interceptors & status mapping
+chronos-saga = "0.1"           # Stateful Saga orchestrator
 
 prost = "0.14"
 sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }
@@ -86,15 +91,16 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 ### 3. Start Local Infrastructure (Optional)
 
-The root `docker-compose.yml` provides **PostgreSQL 17**, **Redpanda** (Kafka-compatible, 6 default partitions), and **Jaeger** (OTLP + UI):
+The root `docker-compose.yml` provides **PostgreSQL 17**, **Redpanda** (Kafka-compatible, 6 default partitions), **Jaeger** (OTLP + UI), and the standalone **Chronos Flow Inspector** (domain-agnostic live topology, dynamic Kafka topic/CloudEvents discovery, and OTLP trace visualizer):
 
 ```bash
 docker compose up -d --wait
 ```
 
-- PostgreSQL: `postgres://chronos:chronos_dev_password@localhost:5432/chronos_write` (and `chronos_read`)
-- Redpanda (Kafka): `localhost:19092`
-- Jaeger UI: http://localhost:16686
+- **Chronos Flow Inspector UI**: http://localhost:3000 (`POST /api/telemetry/ingest` & OTLP `POST /v1/traces` + auto-discovered Kafka topics)
+- **PostgreSQL**: `postgres://chronos:chronos_dev_password@localhost:5432/chronos_write` (and `chronos_read`)
+- **Redpanda (Kafka)**: `localhost:19092`
+- **Jaeger UI**: http://localhost:16686
 
 ---
 
@@ -223,8 +229,14 @@ let runner = Arc::new(ProjectionRunner::new(
     Arc::new(OrderSummaryProjection::new(read_store)),
 ));
 
-// Live tailing via PostgreSQL LISTEN/NOTIFY (with polling fallback)
-let worker = PgProjectionWorker::new(write_pool, runner, PgProjectionWorkerConfig::default());
+// Live tailing via PostgreSQL LISTEN/NOTIFY (with polling fallback).
+// Add `.with_leader_election("order_projections")` so multiple identical pods
+// never perform duplicate projection work against a shared Read DB #2!
+let worker = PgProjectionWorker::with_config(
+    write_pool,
+    runner,
+    PgProjectionWorkerConfig::default().with_leader_election("order_projections"),
+);
 tokio::spawn(async move { let _ = worker.run(shutdown_rx).await; });
 
 // Need to rebuild from scratch? Drop read views + reset checkpoint and replay:
@@ -244,8 +256,18 @@ use chronos_core::prelude::*;
 let publisher = Arc::new(KafkaPublisher::new(
     &KafkaPublisherConfig::new("localhost:19092").client_id("order-svc-outbox"),
 )?);
-let relay = OutboxRelay::new(Arc::clone(&store), publisher);
-tokio::spawn(async move { let _ = relay.run(shutdown_rx).await; });
+let relay = Arc::new(OutboxRelay::new(Arc::clone(&store), publisher));
+// Wrap in `PgLeaderElection` when running multiple identical pods (e.g., Kubernetes):
+// only 1 leader pod relays outbox rows at a time, with automatic failover on crash.
+let election = PgLeaderElection::new(write_pool, "order-svc:outbox-relay");
+tokio::spawn(async move {
+    let _ = election
+        .run_as_leader(shutdown_rx, |rx| {
+            let relay = Arc::clone(&relay);
+            async move { relay.run(rx).await }
+        })
+        .await;
+});
 ```
 
 **Consumer (`KafkaConsumerWorker` + `PgInboxStore` + Retry + DLQ):**
@@ -267,13 +289,17 @@ let processor = Arc::new(ConsumerProcessor::new(
 ));
 
 let worker = KafkaConsumerWorker::new(
-    &KafkaConsumerConfig::new("localhost:19092", "my-consumer-group", vec!["orders.events.v1".into()]),
+    &KafkaConsumerConfig::new("localhost:19092", "my-consumer-group", vec!["orders.events.v1".into()])
+        .workers(3)                                 // 3 in-process StreamConsumers (safe per-partition ordering)
+        .start_offset(StartOffset::CommittedOrLatest), // default; or CommittedOrEarliest / Earliest / Latest
     processor,
     dlq_publisher,
-    ".dlq",
+    ".dlq", // poison pills, Permanent errors & exhausted retries route to `orders.events.v1.dlq`
 )?;
 worker.run(shutdown_rx).await?;
 ```
+
+> **Retention / Cleanup**: Periodically prune old published outbox rows, idempotency records, and inbox entries in production using `store.prune_published_outbox(Duration::from_secs(86_400 * 7))`, `store.prune_idempotency_records(...)`, and `inbox.prune_processed(...)`.
 
 ### 6. Propagate Trace & Idempotency Metadata Over gRPC (`chronos-grpc`)
 
@@ -360,5 +386,6 @@ cargo bench --bench proto_encoding --bench engine_benchmarks
 
 ## Documentation
 
+- [Configuration Reference](docs/CONFIGURATION.md) — Every config struct, policy enum, default value, and available option across all crates.
 - [Architecture Guide](docs/ARCHITECTURE.md) — Data flow, internal vs. external events, safe compaction, and dual-mode read models.
 - [Roadmap](docs/ROADMAP.md) — Completed milestones across all 5 phases.

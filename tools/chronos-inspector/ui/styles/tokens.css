@@ -1,0 +1,42 @@
+@layer tokens, layout, components;
+
+@layer tokens {
+  :root {
+    --bg-canvas: #0b1020;
+    --bg-surface: #121a30;
+    --bg-elevated: #182340;
+    --bg-hover: #1e2c50;
+    --border-subtle: #25345c;
+    --border-strong: #374c82;
+
+    --text-primary: #eef2ff;
+    --text-secondary: #9fb0d8;
+    --text-muted: #6c7ea8;
+
+    --accent-blue: #38bdf8;
+    --accent-green: #34d399;
+    --accent-amber: #fbbf24;
+    --accent-red: #f87171;
+    --accent-purple: #a78bfa;
+
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  code, pre {
+    font-family: var(--font-mono);
+  }
+}

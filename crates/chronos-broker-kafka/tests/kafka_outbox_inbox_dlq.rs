@@ -138,7 +138,8 @@ async fn outbox_relay_kafka_consumer_inbox_and_dlq_end_to_end() {
     ));
 
     let worker = KafkaConsumerWorker::new(
-        &KafkaConsumerConfig::new(&brokers, &group_id, vec![topic.clone()]),
+        &KafkaConsumerConfig::new(&brokers, &group_id, vec![topic.clone()])
+            .start_offset(StartOffset::CommittedOrEarliest),
         Arc::clone(&processor),
         Arc::clone(&publisher),
         ".dlq",

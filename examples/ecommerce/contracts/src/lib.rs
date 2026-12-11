@@ -44,6 +44,9 @@ pub mod events {
     }
 }
 
+#[cfg(feature = "telemetry")]
+pub mod telemetry;
+
 /// Canonical Kafka topic for order lifecycle `CloudEvents`.
 pub const ORDERS_EVENTS_TOPIC: &str = "ecommerce.orders.v1";
 

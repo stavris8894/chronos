@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package bank.v1;
+
+// Internal Event-Sourced domain events for a Bank Account aggregate.
+message BankAccountEvent {
+  oneof kind {
+    AccountOpened opened = 1;
+    FundsDeposited deposited = 2;
+    FundsWithdrawn withdrawn = 3;
+  }
+}
+
+message AccountOpened {
+  string account_id = 1;
+  string owner = 2;
+  uint64 initial_balance_cents = 3;
+}
+
+message FundsDeposited {
+  uint64 amount_cents = 1;
+}
+
+message FundsWithdrawn {
+  uint64 amount_cents = 1;
+}
+
+// Protobuf snapshot & CQRS read-model state (used by SnapshotEvery(5) and InMemoryReadStore).
+message BankAccountState {
+  string account_id = 1;
+  string owner = 2;
+  uint64 balance_cents = 3;
+  uint64 tx_count = 4;
+  bool opened = 5;
+}
