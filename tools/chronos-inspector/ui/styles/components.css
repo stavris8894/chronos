@@ -242,7 +242,7 @@
     min-inline-size: 0;
   }
 
-  :where(button, input, select, [tabindex="0"]):focus-visible {
+  :where(button, input, select, textarea, [tabindex="0"]):focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
   }
@@ -693,6 +693,91 @@
 
     &.ok { color: var(--accent-green); }
     &.err { color: var(--accent-red); }
+  }
+
+  .lag-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  /* Native Publish Test Message Modal (<dialog>) */
+  .publish-dialog {
+    margin: auto;
+    padding: 0;
+    inline-size: min(580px, 94vw);
+    max-block-size: 90dvh;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+  }
+
+  .publish-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .publish-dialog::backdrop {
+    background: rgba(5, 8, 15, 0.65);
+    backdrop-filter: blur(2px);
+  }
+
+  .publish-form {
+    padding: 16px 18px 18px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px 12px;
+
+    &[hidden] {
+      display: none;
+    }
+  }
+
+  .form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--text-secondary);
+
+    & small {
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+  }
+
+  .textarea-input {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: 12px;
+    line-height: 1.5;
+    resize: vertical;
+  }
+
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
   }
 
   .json-block {

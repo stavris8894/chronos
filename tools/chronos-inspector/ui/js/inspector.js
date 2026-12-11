@@ -1,7 +1,8 @@
-import { replayDlqMessage } from './api.js';
+import { fetchConsumerGroupLag, replayDlqMessage } from './api.js';
 
 let currentCopyPayload = null;
 let drawerInitialized = false;
+let groupLagRequestId = 0;
 
 export function initDrawer() {
   if (drawerInitialized) return;
@@ -214,10 +215,115 @@ export function inspectConsumerGroup(group) {
   }
   table.appendChild(tbody);
 
+  const lagContainer = document.createElement('div');
+  lagContainer.className = 'lag-container';
+  const lagLoading = document.createElement('p');
+  lagLoading.className = 'card-subtitle';
+  lagLoading.textContent = 'Loading per-partition consumer lag from Kafka...';
+  lagContainer.appendChild(lagLoading);
+
   body.append(
     buildSection('Group Summary', dl),
+    buildSection('Consumer Lag', lagContainer),
     buildSection('Active Members', table),
   );
+
+  const reqId = ++groupLagRequestId;
+  fetchConsumerGroupLag(group.name)
+    .then((lagData) => {
+      if (reqId !== groupLagRequestId || !lagContainer.isConnected) return;
+      renderConsumerGroupLag(lagContainer, lagData);
+    })
+    .catch((err) => {
+      if (reqId !== groupLagRequestId || !lagContainer.isConnected) return;
+      lagContainer.innerHTML = '';
+      const errEl = document.createElement('div');
+      errEl.className = 'replay-feedback err';
+      errEl.textContent = `Failed to load consumer lag: ${err.message}`;
+      lagContainer.appendChild(errEl);
+    });
+}
+
+function renderConsumerGroupLag(container, lagData) {
+  container.innerHTML = '';
+
+  const totalLag = Number(lagData.total_lag ?? 0);
+  const partitions = lagData.partitions || [];
+
+  const summary = document.createElement('div');
+  summary.className = 'lag-summary';
+
+  const totalLabel = document.createElement('span');
+  totalLabel.textContent = 'Total Lag';
+
+  const totalPill = document.createElement('span');
+  totalPill.className =
+    totalLag === 0 ? 'pill pill-green tabular' : totalLag > 100 ? 'pill pill-error tabular' : 'pill pill-compensate tabular';
+  totalPill.textContent = String(totalLag);
+
+  const partCount = document.createElement('span');
+  partCount.className = 'card-subtitle tabular';
+  partCount.textContent = `${partitions.length} committed partition${partitions.length === 1 ? '' : 's'}`;
+
+  summary.append(totalLabel, totalPill, partCount);
+  container.appendChild(summary);
+
+  const lagTable = document.createElement('table');
+  lagTable.className = 'data-table mini-table';
+  lagTable.innerHTML = `
+    <thead>
+      <tr>
+        <th>Topic</th>
+        <th>Partition</th>
+        <th>Committed</th>
+        <th>High</th>
+        <th>Lag</th>
+      </tr>
+    </thead>
+  `;
+
+  const lagTbody = document.createElement('tbody');
+  if (!partitions.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    td.className = 'empty-state';
+    td.textContent = 'No committed offsets found for this consumer group.';
+    tr.appendChild(td);
+    lagTbody.appendChild(tr);
+  } else {
+    for (const p of partitions) {
+      const tr = document.createElement('tr');
+
+      const tdTopic = document.createElement('td');
+      tdTopic.textContent = p.topic;
+
+      const tdPart = document.createElement('td');
+      tdPart.className = 'tabular';
+      tdPart.textContent = String(p.partition);
+
+      const tdCommitted = document.createElement('td');
+      tdCommitted.className = 'tabular';
+      tdCommitted.textContent = String(p.committed_offset);
+
+      const tdHigh = document.createElement('td');
+      tdHigh.className = 'tabular';
+      tdHigh.textContent = String(p.high_offset);
+
+      const tdLag = document.createElement('td');
+      const lagPill = document.createElement('span');
+      lagPill.className =
+        p.lag === 0 ? 'pill pill-green tabular' : p.lag > 100 ? 'pill pill-error tabular' : 'pill pill-compensate tabular';
+      lagPill.textContent = String(p.lag);
+      tdLag.appendChild(lagPill);
+
+      tr.append(tdTopic, tdPart, tdCommitted, tdHigh, tdLag);
+      lagTbody.appendChild(tr);
+    }
+  }
+
+  lagTable.appendChild(lagTbody);
+  container.appendChild(lagTable);
 }
 
 function buildSection(title, contentEl) {

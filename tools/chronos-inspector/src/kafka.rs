@@ -11,16 +11,21 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use chronos_proto::cloudevents::v1::{CloudEvent, cloud_event};
-use chronos_proto::cloudevents::{
-    ATTR_CORRELATION_ID, ATTR_PARTITION_KEY, ATTR_SUBJECT, ATTR_TRACEPARENT, attr_str,
+use chronos_proto::cloudevents::v1::{
+    CloudEvent, cloud_event,
+    cloud_event::{CloudEventAttributeValue, cloud_event_attribute_value::Attr},
 };
-use chronos_proto::decode_proto;
+use chronos_proto::cloudevents::{
+    ATTR_CORRELATION_ID, ATTR_DATACONTENTTYPE, ATTR_PARTITION_KEY, ATTR_SUBJECT, ATTR_TRACEPARENT,
+    CloudEventBuilder, attr_str,
+};
+use chronos_proto::v1::EventMetadata;
+use chronos_proto::{decode_proto, encode_proto, now_timestamp};
 use rdkafka::consumer::{BaseConsumer, Consumer, StreamConsumer};
 use rdkafka::message::{BorrowedMessage, Header, Headers as _, Message as _, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio::time::{interval, sleep};
@@ -84,6 +89,77 @@ pub struct ConsumerGroupInfo {
     pub protocol_type: String,
     /// Connected group members.
     pub members: Vec<ConsumerGroupMember>,
+}
+
+/// Per-partition lag for a Kafka consumer group.
+#[derive(Debug, Clone, Serialize)]
+pub struct PartitionLag {
+    /// Topic name.
+    pub topic: String,
+    /// Partition index.
+    pub partition: i32,
+    /// Last offset committed by the consumer group on this partition.
+    pub committed_offset: i64,
+    /// Current high watermark (next offset to be written) on this partition.
+    pub high_offset: i64,
+    /// Unconsumed message lag (`(high_offset - committed_offset).max(0)`).
+    pub lag: i64,
+}
+
+/// Aggregated per-partition lag report for a single Kafka consumer group.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConsumerGroupLag {
+    /// Consumer group name (`group.id`).
+    pub group: String,
+    /// Sum of `lag` across all partitions with a committed offset.
+    pub total_lag: i64,
+    /// Per-partition lag entries sorted by `(topic, partition)`.
+    pub partitions: Vec<PartitionLag>,
+}
+
+fn default_publish_mode() -> String {
+    "cloudevent".to_owned()
+}
+
+/// Request payload for `POST /api/kafka/topics/{topic}/publish`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PublishMessageRequest {
+    /// Encoding mode: `"cloudevent"` (Protobuf CNCF `CloudEvent` wrapping `TextData`)
+    /// or `"raw"` (plain UTF-8 bytes). Defaults to `"cloudevent"`.
+    #[serde(default = "default_publish_mode")]
+    pub mode: String,
+    /// Optional Kafka partition key (also propagated to `CloudEvents` `partitionkey`).
+    #[serde(default)]
+    pub partition_key: Option<String>,
+    /// Optional `CloudEvents` `type` (defaults to `"chronos.inspector.test.v1"`).
+    #[serde(default)]
+    pub ce_type: Option<String>,
+    /// Optional `CloudEvents` `source` (defaults to `"/tools/chronos-inspector"`).
+    #[serde(default)]
+    pub ce_source: Option<String>,
+    /// Optional `CloudEvents` `subject`.
+    #[serde(default)]
+    pub ce_subject: Option<String>,
+    /// Optional `CloudEvents` `correlationid` extension attribute.
+    #[serde(default)]
+    pub correlation_id: Option<String>,
+    /// UTF-8 message payload (e.g. JSON or plain text).
+    pub payload: String,
+}
+
+/// Delivery confirmation returned by `POST /api/kafka/topics/{topic}/publish`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PublishMessageResult {
+    /// Destination topic name.
+    pub topic: String,
+    /// Partition assigned by the broker.
+    pub partition: i32,
+    /// Offset assigned by the broker.
+    pub offset: i64,
+    /// Mode used (`"cloudevent"` or `"raw"`).
+    pub mode: String,
+    /// Generated `CloudEvent` ID when published in `"cloudevent"` mode.
+    pub ce_id: Option<String>,
 }
 
 /// Result of replaying a DLQ record back to a destination Kafka topic.
@@ -577,6 +653,246 @@ pub async fn fetch_consumer_groups(brokers: &str) -> Result<Vec<ConsumerGroupInf
     .map_err(|err| format!("consumer group inspection task failed: {err}"))?
 }
 
+/// Fetches per-partition committed offsets and high-watermark lag for a single Kafka
+/// consumer group across all non-internal topics.
+///
+/// Only topic-partitions with a valid committed offset are included in the returned
+/// [`ConsumerGroupLag`].
+///
+/// # Errors
+///
+/// Returns an error message if the broker cannot be reached or querying committed
+/// offsets / watermarks fails.
+pub async fn fetch_consumer_group_lag(
+    brokers: &str,
+    group: &str,
+) -> Result<ConsumerGroupLag, String> {
+    let brokers_owned = brokers.to_owned();
+    let group_owned = group.to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let timeout = Duration::from_secs(3);
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", &brokers_owned)
+            .set("group.id", &group_owned)
+            .set("client.id", "chronos-inspector-group-lag")
+            .set("enable.auto.commit", "false")
+            .create()
+            .map_err(|err| format!("failed to create Kafka lag consumer: {err}"))?;
+
+        let metadata = consumer
+            .fetch_metadata(None, timeout)
+            .map_err(|err| format!("failed to fetch cluster metadata: {err}"))?;
+
+        let mut tpl = TopicPartitionList::new();
+        for topic in metadata.topics() {
+            let name = topic.name();
+            if name.starts_with("__") || name.starts_with('_') || topic.error().is_some() {
+                continue;
+            }
+            for p in topic.partitions() {
+                tpl.add_partition(name, p.id());
+            }
+        }
+
+        if tpl.count() == 0 {
+            return Ok(ConsumerGroupLag {
+                group: group_owned,
+                total_lag: 0,
+                partitions: Vec::new(),
+            });
+        }
+
+        let committed = consumer
+            .committed_offsets(tpl, timeout)
+            .map_err(|err| format!("failed to fetch committed offsets for '{group_owned}': {err}"))?;
+
+        let mut partitions = Vec::new();
+        let mut total_lag: i64 = 0;
+
+        for elem in committed.elements() {
+            let Offset::Offset(committed_offset) = elem.offset() else {
+                continue;
+            };
+            if committed_offset < 0 {
+                continue;
+            }
+            let topic_name = elem.topic();
+            let partition_id = elem.partition();
+            let (_low_offset, high_offset) = consumer
+                .fetch_watermarks(topic_name, partition_id, timeout)
+                .map_err(|err| {
+                    format!(
+                        "failed to fetch watermarks for '{topic_name}' partition {partition_id}: {err}"
+                    )
+                })?;
+
+            let lag = (high_offset - committed_offset).max(0);
+            total_lag = total_lag.saturating_add(lag);
+            partitions.push(PartitionLag {
+                topic: topic_name.to_owned(),
+                partition: partition_id,
+                committed_offset,
+                high_offset,
+                lag,
+            });
+        }
+
+        partitions.sort_by(|a, b| a.topic.cmp(&b.topic).then_with(|| a.partition.cmp(&b.partition)));
+
+        Ok(ConsumerGroupLag {
+            group: group_owned,
+            total_lag,
+            partitions,
+        })
+    })
+    .await
+    .map_err(|err| format!("consumer group lag task failed: {err}"))?
+}
+
+/// Encodes a [`PublishMessageRequest`] into wire bytes (either a Protobuf CNCF
+/// `CloudEvent` with `TextData` or raw UTF-8 bytes) and returns `(bytes, mode, ce_id)`.
+///
+/// # Errors
+///
+/// Returns an error string if `req.mode` is not `"cloudevent"` or `"raw"`.
+pub fn build_publish_payload(
+    req: &PublishMessageRequest,
+) -> Result<(Vec<u8>, String, Option<String>), String> {
+    let normalized_mode = req.mode.trim().to_ascii_lowercase();
+    match normalized_mode.as_str() {
+        "" | "cloudevent" => {
+            let ce_id = Uuid::new_v4().to_string();
+            let ce_source = req
+                .ce_source
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("/tools/chronos-inspector");
+            let ce_type = req
+                .ce_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("chronos.inspector.test.v1");
+
+            let mut builder =
+                CloudEventBuilder::new(&ce_id, ce_source, ce_type).time(now_timestamp());
+
+            if let Some(subject) = req
+                .ce_subject
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                builder = builder.subject(subject);
+            }
+            if let Some(key) = req
+                .partition_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                builder = builder.partition_key(key);
+            }
+            if let Some(corr) = req
+                .correlation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let meta = EventMetadata {
+                    correlation_id: corr.to_owned(),
+                    ..Default::default()
+                };
+                builder = builder.metadata(&meta);
+            }
+
+            let mut ce = builder.build();
+            let trimmed = req.payload.trim();
+            let content_type = if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            {
+                "application/json"
+            } else {
+                "text/plain; charset=utf-8"
+            };
+            ce.attributes.insert(
+                ATTR_DATACONTENTTYPE.to_owned(),
+                CloudEventAttributeValue {
+                    attr: Some(Attr::CeString(content_type.to_owned())),
+                },
+            );
+            ce.data = Some(cloud_event::Data::TextData(req.payload.clone()));
+
+            Ok((
+                encode_proto(&ce).to_vec(),
+                "cloudevent".to_owned(),
+                Some(ce_id),
+            ))
+        }
+        "raw" => Ok((req.payload.as_bytes().to_vec(), "raw".to_owned(), None)),
+        other => Err(format!(
+            "unsupported publish mode '{other}': expected 'cloudevent' or 'raw'"
+        )),
+    }
+}
+
+/// Publishes a test message to a Kafka topic as either a Protobuf CNCF `CloudEvent`
+/// (`TextData`) or raw UTF-8 bytes.
+///
+/// # Errors
+///
+/// Returns an error message if the publish mode is invalid, the Kafka producer cannot be
+/// created, or broker delivery fails.
+pub async fn publish_topic_message(
+    brokers: &str,
+    topic: &str,
+    req: &PublishMessageRequest,
+) -> Result<PublishMessageResult, String> {
+    let (payload_bytes, mode, ce_id) = build_publish_payload(req)?;
+
+    let producer: FutureProducer = ClientConfig::new()
+        .set("bootstrap.servers", brokers)
+        .set("client.id", "chronos-inspector-publisher")
+        .set("message.timeout.ms", "5000")
+        .create()
+        .map_err(|err| format!("failed to create Kafka producer: {err}"))?;
+
+    let trimmed_key = req
+        .partition_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut future_record = FutureRecord::to(topic).payload(payload_bytes.as_slice());
+    if let Some(key) = trimmed_key {
+        future_record = future_record.key(key.as_bytes());
+    }
+
+    let delivery = producer
+        .send(future_record, Duration::from_secs(5))
+        .await
+        .map_err(|(err, _)| format!("failed to publish message to '{topic}': {err}"))?;
+
+    info!(
+        topic,
+        mode = %mode,
+        partition = delivery.partition,
+        offset = delivery.offset,
+        ce_id = ?ce_id,
+        "published test message to Kafka"
+    );
+
+    Ok(PublishMessageResult {
+        topic: topic.to_owned(),
+        partition: delivery.partition,
+        offset: delivery.offset,
+        mode,
+        ce_id,
+    })
+}
+
 /// Re-publishes a captured DLQ Kafka record back to `target_topic`, preserving the
 /// original raw `CloudEvent` payload, partition key, and non-DLQ headers.
 ///
@@ -1004,5 +1320,60 @@ mod tests {
             "payment-svc"
         );
         assert_eq!(normalize_source_node(""), "producer");
+    }
+
+    #[test]
+    fn build_publish_payload_encodes_cloudevent_and_raw_modes() {
+        let ce_req = PublishMessageRequest {
+            mode: "cloudevent".to_owned(),
+            partition_key: Some("ord-42".to_owned()),
+            ce_type: Some("orders.v1.OrderCreated".to_owned()),
+            ce_source: Some("/services/order-svc".to_owned()),
+            ce_subject: Some("ord-42".to_owned()),
+            correlation_id: Some("corr-99".to_owned()),
+            payload: r#"{"amount":100}"#.to_owned(),
+        };
+
+        let (bytes, mode, ce_id) =
+            build_publish_payload(&ce_req).expect("cloudevent publish payload");
+        assert_eq!(mode, "cloudevent");
+        let ce_id = ce_id.expect("ce_id should be generated");
+
+        let decoded: CloudEvent = decode_proto(&bytes).expect("decode CloudEvent");
+        assert_eq!(decoded.id, ce_id);
+        assert_eq!(decoded.r#type, "orders.v1.OrderCreated");
+        assert_eq!(decoded.source, "/services/order-svc");
+        assert_eq!(attr_str(&decoded, ATTR_SUBJECT), Some("ord-42"));
+        assert_eq!(attr_str(&decoded, ATTR_PARTITION_KEY), Some("ord-42"));
+        assert_eq!(attr_str(&decoded, ATTR_CORRELATION_ID), Some("corr-99"));
+        assert_eq!(
+            attr_str(&decoded, ATTR_DATACONTENTTYPE),
+            Some("application/json")
+        );
+        assert_eq!(
+            decoded.data,
+            Some(cloud_event::Data::TextData(r#"{"amount":100}"#.to_owned()))
+        );
+
+        let raw_req = PublishMessageRequest {
+            mode: "raw".to_owned(),
+            partition_key: None,
+            ce_type: None,
+            ce_source: None,
+            ce_subject: None,
+            correlation_id: None,
+            payload: "plain-text".to_owned(),
+        };
+        let (raw_bytes, raw_mode, raw_ce_id) =
+            build_publish_payload(&raw_req).expect("raw publish payload");
+        assert_eq!(raw_mode, "raw");
+        assert_eq!(raw_bytes, b"plain-text");
+        assert!(raw_ce_id.is_none());
+
+        let invalid_req = PublishMessageRequest {
+            mode: "avro".to_owned(),
+            ..raw_req
+        };
+        assert!(build_publish_payload(&invalid_req).is_err());
     }
 }

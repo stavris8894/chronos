@@ -40,6 +40,28 @@ export async function fetchConsumerGroups() {
   return data;
 }
 
+export async function fetchConsumerGroupLag(group) {
+  const res = await fetch(`/api/kafka/groups/${encodeURIComponent(group)}/lag`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function publishTopicMessage(topic, payload) {
+  const res = await fetch(`/api/kafka/topics/${encodeURIComponent(topic)}/publish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function replayDlqMessage({ seq, ce_id, target_topic }) {
   const res = await fetch('/api/kafka/dlq/replay', {
     method: 'POST',

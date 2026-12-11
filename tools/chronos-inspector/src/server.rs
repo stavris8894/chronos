@@ -15,7 +15,8 @@ use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::kafka::{
-    fetch_consumer_groups, fetch_topic_details, fetch_topic_messages, replay_dlq_record,
+    PublishMessageRequest, fetch_consumer_group_lag, fetch_consumer_groups, fetch_topic_details,
+    fetch_topic_messages, publish_topic_message, replay_dlq_record,
 };
 use crate::otlp::ingest_otlp_json;
 use crate::state::{IngestFlowRequest, InspectorSnapshot, InspectorState, RawKafkaRecord};
@@ -72,7 +73,9 @@ pub fn build_router(state: InspectorState) -> Router {
             "/api/kafka/topics/{topic}/messages",
             get(get_topic_messages),
         )
+        .route("/api/kafka/topics/{topic}/publish", post(publish_to_topic))
         .route("/api/kafka/groups", get(get_consumer_groups))
+        .route("/api/kafka/groups/{group}/lag", get(get_consumer_group_lag))
         .route("/api/kafka/dlq/replay", post(replay_dlq))
         .route("/api/telemetry/ingest", post(ingest_flow))
         .route("/v1/traces", post(ingest_otlp))
@@ -191,6 +194,61 @@ async fn get_consumer_groups(State(state): State<InspectorState>) -> Response {
         )
             .into_response(),
         Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+async fn get_consumer_group_lag(
+    State(state): State<InspectorState>,
+    Path(group): Path<String>,
+) -> Response {
+    let brokers = state.kafka_brokers();
+    if brokers.is_empty() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Kafka observer is not configured (CHRONOS_KAFKA_BROKERS is empty)" })),
+        )
+            .into_response();
+    }
+
+    match fetch_consumer_group_lag(brokers, &group).await {
+        Ok(lag) => (StatusCode::OK, Json(lag)).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+async fn publish_to_topic(
+    State(state): State<InspectorState>,
+    Path(topic): Path<String>,
+    Json(req): Json<PublishMessageRequest>,
+) -> Response {
+    let brokers = state.kafka_brokers();
+    if brokers.is_empty() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Kafka observer is not configured (CHRONOS_KAFKA_BROKERS is empty)" })),
+        )
+            .into_response();
+    }
+
+    let trimmed_topic = topic.trim();
+    if trimmed_topic.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "topic name must not be empty" })),
+        )
+            .into_response();
+    }
+
+    match publish_topic_message(brokers, trimmed_topic, &req).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(err) => {
+            let status = if err.starts_with("unsupported publish mode") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (status, Json(json!({ "error": err }))).into_response()
+        }
     }
 }
 

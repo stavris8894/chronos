@@ -12,6 +12,7 @@ import { renderSequence } from './sequence.js';
 import { renderTables } from './tables.js';
 import {
   ensureTopicSelected,
+  initPublishDialog,
   loadInspectedTopicMessages,
   renderTopicDetailPane,
   renderTopicsSidebar,
@@ -77,6 +78,7 @@ async function refresh() {
 
 function setupControls() {
   initDrawer();
+  initPublishDialog();
   setTopologyNodeChangeHandler(() => renderAll());
 
   // Topbar actions
