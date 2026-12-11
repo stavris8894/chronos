@@ -20,7 +20,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/stavris8894/chronos"
@@ -41,9 +41,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 async-trait = "0.1"
 
 # Database, Messaging & gRPC
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "chrono"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-rdkafka = { version = "0.37", default-features = false, features = ["tokio", "libz"] }
+rdkafka = { version = "0.40", default-features = false, features = ["tokio", "libz"] }
 tonic = "0.14"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
@@ -65,7 +65,7 @@ uuid = { version = "1", features = ["v4", "v7"] }
 tracing = "0.1"
 
 # Benchmarking
-criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
+criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

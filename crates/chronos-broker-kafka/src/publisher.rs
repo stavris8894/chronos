@@ -137,7 +137,7 @@ impl BrokerPublisher for KafkaPublisher {
             record = record.key(&envelope.partition_key);
         }
 
-        let (partition, offset) = self
+        let delivery = self
             .producer
             .send(record, self.delivery_timeout)
             .await
@@ -156,8 +156,8 @@ impl BrokerPublisher for KafkaPublisher {
             } else {
                 envelope.partition_key.as_str()
             },
-            partition,
-            offset,
+            partition = delivery.partition,
+            offset = delivery.offset,
             "published CloudEvent to Kafka"
         );
 
@@ -179,7 +179,7 @@ impl BrokerPublisher for KafkaPublisher {
             kafka_record = kafka_record.key(key);
         }
 
-        let (partition, offset) = self
+        let delivery = self
             .producer
             .send(kafka_record, self.delivery_timeout)
             .await
@@ -193,8 +193,8 @@ impl BrokerPublisher for KafkaPublisher {
         debug!(
             message_id = record.event.id,
             dlq_topic = record.dlq_topic,
-            partition,
-            offset,
+            partition = delivery.partition,
+            offset = delivery.offset,
             attempts = record.attempts,
             "published DeadLetterRecord to Kafka DLQ"
         );
