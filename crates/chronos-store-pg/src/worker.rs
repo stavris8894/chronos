@@ -119,10 +119,8 @@ where
                             debug!(
                                 channel = notification.channel(),
                                 payload = notification.payload(),
-                                "received pg_notify; draining burst and catching up projections"
+                                "received pg_notify; catching up projections"
                             );
-                            // Coalesce bursts of queued notifications into one catch_up pass.
-                            while let Ok(Some(_)) = listener.try_recv().await {}
                             self.catch_up_and_log().await;
                         }
                         Err(err) => {

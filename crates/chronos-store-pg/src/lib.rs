@@ -12,6 +12,7 @@
 pub mod checkpoint_store;
 mod convert;
 pub mod event_store;
+pub mod inbox_store;
 pub mod read_store;
 pub mod worker;
 
@@ -19,6 +20,7 @@ pub use checkpoint_store::{PgCheckpointStore, READ_SCHEMA_SQL};
 pub use event_store::{
     DEFAULT_NOTIFY_CHANNEL, PgEventStore, PgEventStoreConfig, WRITE_SCHEMA_SQL,
 };
+pub use inbox_store::PgInboxStore;
 pub use read_store::PgProtoReadStore;
 pub use worker::{PgProjectionWorker, PgProjectionWorkerConfig};
 
@@ -26,6 +28,7 @@ pub use worker::{PgProjectionWorker, PgProjectionWorkerConfig};
 pub mod prelude {
     pub use crate::checkpoint_store::PgCheckpointStore;
     pub use crate::event_store::{DEFAULT_NOTIFY_CHANNEL, PgEventStore, PgEventStoreConfig};
+    pub use crate::inbox_store::PgInboxStore;
     pub use crate::read_store::PgProtoReadStore;
     pub use crate::worker::{PgProjectionWorker, PgProjectionWorkerConfig};
 }
@@ -43,6 +46,7 @@ mod tests {
             "chronos_events",
             "chronos_snapshots",
             "chronos_outbox",
+            "chronos_inbox",
             "cloudevent",
             "idx_chronos_events_stream",
             "idx_chronos_outbox_unpublished",

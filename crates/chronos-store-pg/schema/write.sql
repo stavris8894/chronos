@@ -62,3 +62,12 @@ CREATE TABLE IF NOT EXISTS chronos_outbox (
 CREATE INDEX IF NOT EXISTS idx_chronos_outbox_unpublished
     ON chronos_outbox (id)
     WHERE published_at IS NULL;
+
+-- 5. chronos_inbox     : Idempotent consumer deduplication table (Transactional Inbox)
+CREATE TABLE IF NOT EXISTS chronos_inbox (
+    consumer_group TEXT NOT NULL,
+    message_id     TEXT NOT NULL,
+    processed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    PRIMARY KEY (consumer_group, message_id)
+);

@@ -2,6 +2,7 @@
 //! CQRS, Event Sourcing, and Saga framework for Rust microservices.
 
 pub mod aggregate;
+pub mod broker;
 pub mod error;
 pub mod event;
 pub mod handler;
@@ -12,10 +13,18 @@ pub mod store;
 /// Convenient re-exports of the most commonly used Chronos types and traits.
 pub mod prelude {
     pub use crate::aggregate::{Aggregate, CommandOutcome};
+    pub use crate::broker::{
+        BrokerPublisher, ConsumerProcessor, DeadLetterRecord, HandlerError, InboxStore,
+        IncomingMessage, MessageHandler, OutboxRelay, OutboxRelayConfig, ProcessingOutcome,
+        RetryPolicy,
+    };
     pub use crate::error::ChronosError;
     pub use crate::event::{DomainEvent, IntegrationEvent, Metadata, NoExternalEvent};
     pub use crate::handler::{CommandHandler, CompactionPolicy, ExecutionResult};
-    pub use crate::memory::{InMemoryCheckpointStore, InMemoryEventStore, InMemoryReadStore};
+    pub use crate::memory::{
+        InMemoryBroker, InMemoryCheckpointStore, InMemoryEventStore, InMemoryInboxStore,
+        InMemoryReadStore,
+    };
     pub use crate::projection::{CheckpointStore, Projection, ProjectionRunner};
     pub use crate::store::{
         AppendResult, CompactionResult, EventStore, ExpectedVersion, LoadedStream, NewEvent,

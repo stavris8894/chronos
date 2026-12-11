@@ -20,14 +20,17 @@
   - [x] Dedicated Read DB #2 adapters (`PgCheckpointStore` + `PgProtoReadStore<V>`)
   - [x] Live 2-DB PostgreSQL integration test suite (`tests/pg_cqrs_lifecycle.rs`)
 
-## Phase 3 — Kafka Broker, Outbox Relay & Inbox Idempotency (Next)
-- [ ] `chronos-broker-kafka`:
-  - [ ] `BrokerPublisher` / `BrokerConsumer` traits
-  - [ ] Background Outbox Relay worker (`pending_outbox` -> Kafka -> `mark_outbox_published`)
-  - [ ] Inbox deduplication store (idempotent consumer handling)
-  - [ ] Retry with exponential backoff + Dead Letter Queue (DLQ) topic routing
+## Phase 3 — Kafka Broker, Outbox Relay & Inbox Idempotency (Completed)
+- [x] `chronos-core::broker`:
+  - [x] `BrokerPublisher`, `InboxStore`, `MessageHandler`, `IncomingMessage`, `DeadLetterRecord`, `RetryPolicy`, `ConsumerProcessor`, and `OutboxRelay`
+  - [x] `InMemoryBroker` & `InMemoryInboxStore` + deterministic offline integration tests (`tests/outbox_inbox_dlq.rs`)
+- [x] `chronos-store-pg`: `PgInboxStore` & `chronos_inbox` table for durable PostgreSQL consumer deduplication
+- [x] `chronos-broker-kafka`:
+  - [x] `KafkaPublisher` (`rdkafka::FutureProducer` with `enable.idempotence = true`, `acks = all`, CloudEvents v1.0 Protobuf structured mode + mirrored `ce_*` & `traceparent` headers)
+  - [x] `KafkaConsumerWorker` (`rdkafka::StreamConsumer` with manual offset commit, poison-pill protection, Inbox dedup, exponential backoff retries & DLQ routing)
+  - [x] Live Redpanda / Kafka end-to-end test (`tests/kafka_outbox_inbox_dlq.rs`)
 
-## Phase 4 — gRPC Interop & Stateful Saga Engine
+## Phase 4 — gRPC Interop & Stateful Saga Engine (Next)
 - [ ] `chronos-grpc`:
   - [ ] `tonic` client/server interceptors propagating `correlation_id`, `causation_id`, and `traceparent`
   - [ ] Helper conversions between `ChronosError` and `tonic::Status`

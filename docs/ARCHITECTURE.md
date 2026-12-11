@@ -84,10 +84,10 @@ Projections implement one trait (`Projection`) and run in either mode without ch
 | Crate | Status | Responsibility |
 | :--- | :--- | :--- |
 | `chronos-proto` | Implemented | Shared `.proto` contracts (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`, plus CNCF `io.cloudevents.v1.CloudEvent`) & `prost` helpers |
-| `chronos-core` | Implemented | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`), `CommandHandler`, `ProjectionRunner`, and in-memory engine |
-| `chronos-store-pg` | Implemented | PostgreSQL Write DB (`PgEventStore`: canonical `schema/write.sql` + `init_schema`/`reset_schema`, ACID event+CloudEvents outbox append, snapshots, safe compaction, `pg_notify`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY` + polling fallback) |
+| `chronos-core` | Implemented | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`, `BrokerPublisher`, `InboxStore`, `MessageHandler`), `CommandHandler`, `ProjectionRunner`, `OutboxRelay`, `ConsumerProcessor`, and in-memory engine |
+| `chronos-store-pg` | Implemented | PostgreSQL Write DB (`PgEventStore`, `PgInboxStore`: canonical `schema/write.sql` + `init_schema`/`reset_schema`, ACID event+CloudEvents outbox append, snapshots, safe compaction, `pg_notify`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY` + polling fallback) |
 | `chronos-read-store` | Optional / Future | Additional Read DB #2 adapters (e.g., MongoDB / Redis) |
-| `chronos-broker-kafka` | Planned (Phase 3) | Outbox Relay worker, Kafka producer/consumer (`rdkafka`), Inbox idempotency, retries & DLQ |
+| `chronos-broker-kafka` | Implemented | Kafka / Redpanda transport (`KafkaPublisher` & `KafkaConsumerWorker` via `rdkafka`) with CloudEvents v1.0 Protobuf + `ce_*` headers, manual offset commits, Inbox deduplication, exponential backoff retries & DLQ routing |
 | `chronos-grpc` | Planned (Phase 4) | `tonic` gRPC server/client interceptors for `Metadata` & OpenTelemetry trace propagation |
 | `chronos-saga` | Planned (Phase 4) | Stateful Saga orchestrator engine with compensation steps & step timeouts |
 | `examples/ecommerce-saga` | Planned (Phase 5) | Runnable 3-microservice demo (`order`, `inventory`, `payment`) with `docker-compose.yml` |

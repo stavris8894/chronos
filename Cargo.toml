@@ -4,6 +4,7 @@ members = [
     "crates/chronos-proto",
     "crates/chronos-core",
     "crates/chronos-store-pg",
+    "crates/chronos-broker-kafka",
 ]
 
 [workspace.package]
@@ -21,9 +22,10 @@ chronos-core = { path = "crates/chronos-core" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 async-trait = "0.1"
 
-# Database
+# Database & Messaging
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rdkafka = { version = "0.37", default-features = false, features = ["tokio", "libz"] }
 
 # Protobuf
 prost = "0.14"

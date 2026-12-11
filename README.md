@@ -25,11 +25,11 @@ chronos/
 ├── docs/                # Architecture documentation & roadmap
 ├── docker-compose.yml   # Local Postgres Write DB #1, Read DB #2 & Redpanda
 ├── crates/
-│   ├── chronos-proto/   # Shared Protobuf envelope, snapshot & outbox schemas
-│   ├── chronos-core/    # Core traits, CommandHandler, ProjectionRunner & in-memory engine
-│   └── chronos-store-pg/# PostgreSQL Write DB #1 + Read DB #2 & LISTEN/NOTIFY worker
+│   ├── chronos-proto/       # Shared Protobuf & CNCF CloudEvents v1.0 schemas
+│   ├── chronos-core/        # Core traits, CommandHandler, ProjectionRunner, OutboxRelay & ConsumerProcessor
+│   ├── chronos-store-pg/    # PostgreSQL Write DB #1 (EventStore + Inbox) & Read DB #2 + LISTEN/NOTIFY worker
+│   └── chronos-broker-kafka/# Kafka / Redpanda CloudEvents producer, consumer group worker & DLQ transport
 └── (upcoming)
-    ├── chronos-broker-kafka/
     ├── chronos-grpc/
     ├── chronos-saga/
     └── examples/ecommerce-saga/
@@ -42,9 +42,10 @@ chronos/
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Live 2-DB PostgreSQL integration tests (Write DB #1 + Read DB #2)
-docker compose up -d postgres-write postgres-read
+# Live 2-DB PostgreSQL & Redpanda/Kafka integration tests
+docker compose up -d
 cargo test -p chronos-store-pg -- --ignored
+cargo test -p chronos-broker-kafka -- --ignored
 
 # Criterion micro-benchmarks (Protobuf, CloudEvents v1.0, Replay vs. Compaction)
 cargo bench --bench proto_encoding --bench engine_benchmarks

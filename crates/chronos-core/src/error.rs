@@ -57,4 +57,8 @@ pub enum ChronosError {
     /// Storage backend error (PostgreSQL, Redis, in-memory, etc.).
     #[error("storage error: {0}")]
     Store(String),
+
+    /// Message broker error (Kafka/Redpanda publish, consume, or commit failure).
+    #[error("broker error: {0}")]
+    Broker(String),
 }

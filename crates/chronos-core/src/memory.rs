@@ -1,7 +1,7 @@
 //! Thread-safe in-memory implementations of [`EventStore`], [`CheckpointStore`],
 //! and a generic [`InMemoryReadStore`] for Zero-Extra-DB Read Mode and fast tests.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 
 use async_trait::async_trait;
@@ -10,6 +10,7 @@ use chronos_proto::v1::{EventEnvelope, OutboxEnvelope, SnapshotRecord};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+use crate::broker::{BrokerPublisher, DeadLetterRecord, InboxStore};
 use crate::error::ChronosError;
 use crate::projection::CheckpointStore;
 use crate::store::{
@@ -420,5 +421,106 @@ where
     /// Clears all materialized views (used during projection rebuilds).
     pub async fn clear(&self) {
         self.data.write().await.clear();
+    }
+}
+
+/// Thread-safe in-memory [`InboxStore`] for fast idempotency tests and Zero-Extra-DB mode.
+#[derive(Default)]
+pub struct InMemoryInboxStore {
+    processed: RwLock<HashSet<(String, String)>>,
+}
+
+impl InMemoryInboxStore {
+    /// Creates an empty in-memory inbox deduplication store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the total number of `(consumer_group, message_id)` records stored.
+    pub async fn len(&self) -> usize {
+        self.processed.read().await.len()
+    }
+
+    /// Returns `true` if no messages have been recorded yet.
+    pub async fn is_empty(&self) -> bool {
+        self.processed.read().await.is_empty()
+    }
+}
+
+#[async_trait]
+impl InboxStore for InMemoryInboxStore {
+    async fn has_processed(
+        &self,
+        consumer_group: &str,
+        message_id: &str,
+    ) -> Result<bool, ChronosError> {
+        let guard = self.processed.read().await;
+        Ok(guard.contains(&(consumer_group.to_owned(), message_id.to_owned())))
+    }
+
+    async fn mark_processed(
+        &self,
+        consumer_group: &str,
+        message_id: &str,
+    ) -> Result<bool, ChronosError> {
+        let mut guard = self.processed.write().await;
+        Ok(guard.insert((consumer_group.to_owned(), message_id.to_owned())))
+    }
+}
+
+#[derive(Default)]
+struct BrokerInner {
+    published: Vec<OutboxEnvelope>,
+    dead_letters: Vec<DeadLetterRecord>,
+    fail_next_publishes: usize,
+}
+
+/// Thread-safe in-memory [`BrokerPublisher`] capturing published `OutboxEnvelope`s
+/// and `DeadLetterRecord`s for fast, deterministic Outbox Relay & DLQ tests.
+#[derive(Default)]
+pub struct InMemoryBroker {
+    inner: RwLock<BrokerInner>,
+}
+
+impl InMemoryBroker {
+    /// Creates an empty in-memory broker.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Configures the next `n` calls to `publish()` to return a transient
+    /// [`ChronosError::Broker`] error (useful for testing partial-batch recovery).
+    pub async fn fail_next_publishes(&self, count: usize) {
+        self.inner.write().await.fail_next_publishes = count;
+    }
+
+    /// Returns a snapshot of all published external outbox envelopes.
+    pub async fn published(&self) -> Vec<OutboxEnvelope> {
+        self.inner.read().await.published.clone()
+    }
+
+    /// Returns a snapshot of all messages routed to Dead Letter Queues.
+    pub async fn dead_letters(&self) -> Vec<DeadLetterRecord> {
+        self.inner.read().await.dead_letters.clone()
+    }
+}
+
+#[async_trait]
+impl BrokerPublisher for InMemoryBroker {
+    async fn publish(&self, envelope: &OutboxEnvelope) -> Result<(), ChronosError> {
+        let mut guard = self.inner.write().await;
+        if guard.fail_next_publishes > 0 {
+            guard.fail_next_publishes -= 1;
+            return Err(ChronosError::Broker("simulated transient broker failure".to_owned()));
+        }
+        guard.published.push(envelope.clone());
+        Ok(())
+    }
+
+    async fn publish_dlq(&self, record: &DeadLetterRecord) -> Result<(), ChronosError> {
+        self.inner.write().await.dead_letters.push(record.clone());
+        Ok(())
     }
 }

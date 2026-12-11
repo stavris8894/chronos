@@ -1,8 +1,10 @@
 services:
-  # Write DB (#1): Event Store, Snapshots, and Transactional Outbox
-  postgres-write:
+  # Single PostgreSQL instance hosting two isolated databases:
+  # - `chronos_write` (Write DB #1: Event Store, Snapshots, Outbox, Inbox)
+  # - `chronos_read`  (Dedicated Read DB #2: Projections & Checkpoints)
+  postgres:
     image: postgres:17-alpine
-    container_name: chronos-postgres-write
+    container_name: chronos-postgres
     environment:
       POSTGRES_USER: chronos
       POSTGRES_PASSWORD: chronos_dev_password
@@ -10,34 +12,17 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - chronos_write_data:/var/lib/postgresql/data
+      - chronos_pg_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U chronos -d chronos_write"]
+      test: ["CMD-SHELL", "pg_isready -U chronos -d chronos_write && pg_isready -U chronos -d chronos_read"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  # Dedicated Read DB (#2): Materialized CQRS Projections & Checkpoints
-  postgres-read:
-    image: postgres:17-alpine
-    container_name: chronos-postgres-read
-    environment:
-      POSTGRES_USER: chronos
-      POSTGRES_PASSWORD: chronos_dev_password
-      POSTGRES_DB: chronos_read
-    ports:
-      - "5433:5432"
-    volumes:
-      - chronos_read_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U chronos -d chronos_read"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # Redpanda (Kafka-compatible broker, ready for Phase 3 Outbox Relay & Sagas)
+  # Redpanda (Kafka-compatible broker for Phase 3 Outbox Relay, Inbox & Sagas)
   redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:v24.3.6
+    image: docker.redpanda.com/redpandadata/redpanda:v24.3.10
     container_name: chronos-redpanda
     command:
       - redpanda
@@ -60,5 +45,4 @@ services:
       retries: 10
 
 volumes:
-  chronos_write_data:
-  chronos_read_data:
+  chronos_pg_data:

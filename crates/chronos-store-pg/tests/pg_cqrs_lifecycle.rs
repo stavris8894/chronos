@@ -1,9 +1,9 @@
 //! Live PostgreSQL integration tests exercising **Write DB #1** (`PgEventStore`)
 //! and **Dedicated Read DB #2** (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker`).
 //!
-//! Start the local databases first:
+//! Start the local database first:
 //! ```bash
-//! docker compose up -d postgres-write postgres-read
+//! docker compose up -d postgres
 //! cargo test -p chronos-store-pg -- --ignored
 //! ```
 
@@ -27,7 +27,7 @@ use tokio::sync::{Mutex, watch};
 const DEFAULT_WRITE_DB_URL: &str =
     "postgres://chronos:chronos_dev_password@localhost:5432/chronos_write";
 const DEFAULT_READ_DB_URL: &str =
-    "postgres://chronos:chronos_dev_password@localhost:5433/chronos_read";
+    "postgres://chronos:chronos_dev_password@localhost:5432/chronos_read";
 
 /// Serializes live DB tests so `TRUNCATE` resets stay isolated even under parallel `cargo test`.
 static LIVE_DB_LOCK: Mutex<()> = Mutex::const_new(());
@@ -818,4 +818,49 @@ async fn snapshot_every_and_post_compaction_append_on_postgres() {
     assert_eq!(version, 4);
     assert_eq!(reloaded.item_count, 3);
     assert_eq!(reloaded.total_cents, 2000);
+}
+
+#[tokio::test]
+#[ignore = "requires running PostgreSQL Write DB & Read DB #2 (`docker compose up -d`)"]
+async fn pg_inbox_deduplication_is_idempotent_per_consumer_group() {
+    let _guard = LIVE_DB_LOCK.lock().await;
+    let (write_store, _, _) = connect_and_reset_dbs().await;
+    let inbox = PgInboxStore::new(write_store.pool().clone());
+
+    assert!(
+        !inbox
+            .has_processed("inventory-svc", "evt-1")
+            .await
+            .expect("check before")
+    );
+
+    // First mark inserts the row -> returns true.
+    assert!(
+        inbox
+            .mark_processed("inventory-svc", "evt-1")
+            .await
+            .expect("first mark")
+    );
+    assert!(
+        inbox
+            .has_processed("inventory-svc", "evt-1")
+            .await
+            .expect("check after")
+    );
+
+    // Duplicate mark for same group is idempotent -> returns false.
+    assert!(
+        !inbox
+            .mark_processed("inventory-svc", "evt-1")
+            .await
+            .expect("duplicate mark")
+    );
+
+    // Independent consumer group has its own namespace -> returns true.
+    assert!(
+        inbox
+            .mark_processed("billing-svc", "evt-1")
+            .await
+            .expect("other consumer group mark")
+    );
 }
