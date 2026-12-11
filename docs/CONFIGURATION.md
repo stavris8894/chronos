@@ -100,6 +100,18 @@ Used by `PgLeaderElection` (`pg_try_advisory_lock`) to run singleton background 
 | `PgEventStore::prune_idempotency_records(older_than)` | `chronos_idempotency` | `Duration` | Deletes write-side deduplication records older than `older_than`. |
 | `PgInboxStore::prune_processed(older_than)` | `chronos_inbox` | `Duration` | Deletes processed consumer inbox records older than `older_than`. |
 
+### `PgMaintenanceConfig` (`PgMaintenanceWorker`)
+
+Periodically runs the retention pruning methods above in the background (with `PgLeaderElection` enabled by default so `N` identical pods run a single leader with automatic failover).
+
+| Field / Builder | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `interval` / `.with_interval(d)` | `Duration` | `1h` | How frequently pruning passes run. |
+| `outbox_retention` / `.with_outbox_retention(opt)` | `Option<Duration>` | `Some(7d)` | Retention window for published `chronos_outbox` rows (`None` disables). |
+| `idempotency_retention` / `.with_idempotency_retention(opt)` | `Option<Duration>` | `Some(7d)` | Retention window for `chronos_idempotency` rows (`None` disables). |
+| `inbox_retention` / `.with_inbox_retention(opt)` | `Option<Duration>` | `Some(7d)` | Retention window for `chronos_inbox` rows when a `PgInboxStore` is attached (`None` disables). |
+| `leader_lock_name` / `.with_leader_election(...)` / `.without_leader_election()` | `Option<String>` | `Some("chronos-pg-maintenance")` | Advisory-lock name for single-leader execution across replicas. |
+
 ---
 
 ## 3. `chronos-broker-kafka`
@@ -168,3 +180,14 @@ Propagated automatically via `ServerMetadataInterceptor`, `ClientMetadataInterce
 | :--- | :--- | :--- |
 | `SagaStep::timeout(&self)` | `None` (no timeout) | Optional `Duration` enforced on both forward `execute()` and rollback `compensate()` calls. On timeout, `SagaRunner` automatically triggers reverse-order compensation. |
 | Deterministic step idempotency keys | Automatic | `SagaRunner` automatically derives `saga:{saga_id}:step:{step_name}` (forward) and `saga:{saga_id}:comp:{step_name}` (compensation) so retries and crash `resume()` calls never double-execute side effects. |
+
+### `SagaRecoveryConfig` (`SagaRecoveryWorker`)
+
+Background crash-recovery watchdog that scans the `EventStore` for non-terminal Sagas (`Running` or `Compensating`) left idle after a pod crash and resumes them via `SagaRunner::resume`.
+
+| Field / Builder | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `stale_after` / `.with_stale_after(d)` | `Duration` | `30s` | Idle duration since a Saga's last journal event before it is considered orphaned and resumed. |
+| `scan_interval` / `.with_scan_interval(d)` | `Duration` | `10s` | Interval between background recovery sweeps. |
+| `batch_size` / `.with_batch_size(n)` | `usize` | `200` | Maximum events fetched per `EventStore::read_all_from` batch while advancing the cursor. |
+| `max_recoveries_per_sweep` / `.with_max_recoveries_per_sweep(n)` | `usize` | `25` | Maximum stale Sagas resumed in a single sweep (prevents thundering-herd recovery bursts). |
