@@ -3,21 +3,23 @@ import {
   inspectCloudEvent,
   inspectConsumerGroup,
   inspectFlowMessage,
-  inspectTopicDetails,
 } from './inspector.js';
 
 export function renderTables() {
   renderTraceSelector();
   renderTopicFilter();
   const ceVisible = renderCloudEventsTable();
-  renderTopicsTable();
   renderConsumerGroupsTable();
   const msgVisible = renderMessagesTable();
 
   document.getElementById('ce-count').textContent = String(ceVisible);
-  document.getElementById('topics-count').textContent = String(appState.topics.length);
-  document.getElementById('groups-count').textContent = String(appState.consumerGroups.length);
   document.getElementById('msg-count').textContent = String(msgVisible);
+
+  // Sidebar workspace counts
+  document.getElementById('nav-nodes-count').textContent = String(appState.nodes.length);
+  document.getElementById('nav-topics-count').textContent = String(appState.topics.length);
+  document.getElementById('nav-stream-count').textContent = String(appState.cloudevents.length);
+  document.getElementById('nav-groups-count').textContent = String(appState.consumerGroups.length);
 
   const uniqueTraces = new Set(appState.messages.map((m) => m.correlation_id)).size;
   document.getElementById('counts-pill').textContent =
@@ -103,6 +105,7 @@ function renderCloudEventsTable() {
     const time = ce.observed_at ? ce.observed_at.slice(11, 23) : '—';
 
     const tdTime = document.createElement('td');
+    tdTime.className = 'mono tabular';
     tdTime.textContent = time;
 
     const tdTopic = document.createElement('td');
@@ -116,45 +119,32 @@ function renderCloudEventsTable() {
       tdTopic.appendChild(dlqBadge);
     }
 
-    const rest = [
-      `p${ce.partition} @ ${ce.offset}`,
-      ce.partition_key || '(unordered)',
-      ce.ce_type,
-      ce.ce_source,
-      ce.correlation_id || '—',
-    ];
+    const tdPart = document.createElement('td');
+    tdPart.className = 'mono tabular';
+    tdPart.textContent = `p${ce.partition} @ ${ce.offset}`;
 
-    tr.append(tdTime, tdTopic);
-    for (const text of rest) {
-      const td = document.createElement('td');
-      td.textContent = text;
-      tr.appendChild(td);
-    }
+    const tdKey = document.createElement('td');
+    tdKey.className = 'mono';
+    tdKey.textContent = ce.partition_key || '(unordered)';
+
+    const tdType = document.createElement('td');
+    const pill = document.createElement('span');
+    pill.className = ce.is_dlq ? 'pill pill-error' : 'pill';
+    pill.textContent = ce.ce_type || '—';
+    tdType.appendChild(pill);
+
+    const tdSource = document.createElement('td');
+    tdSource.className = 'mono';
+    tdSource.textContent = ce.ce_source || '—';
+
+    const tdCorr = document.createElement('td');
+    tdCorr.className = 'mono';
+    tdCorr.textContent = ce.correlation_id || '—';
+
+    tr.append(tdTime, tdTopic, tdPart, tdKey, tdType, tdSource, tdCorr);
     tbody.appendChild(tr);
   }
   return items.length;
-}
-
-function renderTopicsTable() {
-  const tbody = document.getElementById('topics-tbody');
-  if (!appState.topics.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No Kafka topics discovered yet.</td></tr>';
-    return;
-  }
-
-  tbody.innerHTML = '';
-  for (const topic of appState.topics) {
-    const tr = document.createElement('tr');
-    if (topic.is_dlq) tr.className = 'row-dlq';
-    tr.addEventListener('click', () => inspectTopicDetails(topic.name));
-    tr.innerHTML = `
-      <td><code>${escapeHtml(topic.name)}</code>${topic.is_dlq ? '<span class="badge-dlq">DLQ</span>' : ''}</td>
-      <td>${topic.partitions}</td>
-      <td><span class="pill ${topic.subscribed ? 'pill-green' : ''}">${topic.subscribed ? 'Subscribed' : 'Ignored'}</span></td>
-      <td>${topic.message_count}</td>
-    `;
-    tbody.appendChild(tr);
-  }
 }
 
 function renderConsumerGroupsTable() {
@@ -165,7 +155,7 @@ function renderConsumerGroupsTable() {
   }
   if (!appState.groupsLoaded) {
     tbody.innerHTML =
-      '<tr><td colspan="4" class="empty-state">Select this tab or click Refresh to query Kafka consumer groups.</td></tr>';
+      '<tr><td colspan="4" class="empty-state">Open this view or click Reload Groups to query Kafka consumer groups.</td></tr>';
     return;
   }
   if (!appState.consumerGroups.length) {
@@ -195,8 +185,8 @@ function renderConsumerGroupsTable() {
     tr.innerHTML = `
       <td><code>${escapeHtml(group.name)}</code></td>
       <td><span class="${pillClass}">${escapeHtml(group.state || 'Unknown')}</span></td>
-      <td>${escapeHtml(group.protocol_type || '—')}</td>
-      <td>${escapeHtml(memberSummary)}</td>
+      <td class="mono">${escapeHtml(group.protocol_type || '—')}</td>
+      <td class="tabular">${escapeHtml(memberSummary)}</td>
     `;
     tbody.appendChild(tr);
   }
@@ -259,12 +249,12 @@ function renderMessagesTable() {
           : 'pill';
 
     tr.innerHTML = `
-      <td>#${msg.seq}</td>
+      <td class="mono tabular">#${msg.seq}</td>
       <td><code>${escapeHtml(msg.correlation_id)}</code></td>
       <td><code>${escapeHtml(msg.from)} -&gt; ${escapeHtml(msg.to)}</code></td>
       <td><span class="${pillClass}">${escapeHtml(msg.protocol)}</span></td>
       <td>${escapeHtml(msg.summary)}</td>
-      <td>${msg.duration_ms != null ? `${msg.duration_ms} ms` : '—'}</td>
+      <td class="mono tabular">${msg.duration_ms != null ? `${msg.duration_ms} ms` : '—'}</td>
     `;
     tbody.appendChild(tr);
   }

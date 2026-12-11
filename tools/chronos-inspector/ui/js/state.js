@@ -8,14 +8,31 @@ export const appState = {
   consumerGroups: [],
   groupsLoaded: false,
   groupsError: null,
+
+  // Workspace navigation
+  activeView: 'topology',
+  activeStreamTab: 'cloudevents',
+
+  // Topology & Stream filters
   selectedTrace: 'all',
   selectedTopic: 'all',
   selectedNode: null,
+  showTestTopics: false,
   searchQuery: '',
   dlqOnly: false,
   errorsOnly: false,
-  activeTab: 'cloudevents',
   activeCorrelationId: null,
+
+  // Topics & Messages browser state
+  inspectedTopic: null,
+  inspectedPartition: null,
+  topicMsgLimit: 50,
+  topicMsgSearch: '',
+  topicsSearch: '',
+  topicsDlqOnly: false,
+  topicBrowseData: null,
+  topicBrowseLoading: false,
+  topicBrowseError: null,
 };
 
 export function toggleSelectedNode(nodeId) {

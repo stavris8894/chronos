@@ -6,14 +6,43 @@ import {
   upsertFlowMessage,
 } from './state.js';
 import { clearAll, connectSse, fetchConsumerGroups, fetchState } from './api.js';
+import { initDrawer } from './inspector.js';
 import { renderTopology, setTopologyNodeChangeHandler } from './topology.js';
 import { renderSequence } from './sequence.js';
 import { renderTables } from './tables.js';
+import {
+  ensureTopicSelected,
+  loadInspectedTopicMessages,
+  renderTopicDetailPane,
+  renderTopicsSidebar,
+  selectTopicForInspection,
+} from './topics.js';
 
 function renderAll() {
   renderTopology();
   renderSequence();
   renderTables();
+  renderTopicsSidebar();
+  if (appState.activeView === 'topics') {
+    renderTopicDetailPane();
+  }
+}
+
+function switchView(view) {
+  appState.activeView = view;
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    const active = btn.dataset.view === view;
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('.view-panel').forEach((panel) => {
+    panel.hidden = panel.id !== `view-${view}`;
+  });
+
+  if (view === 'topics') {
+    ensureTopicSelected().catch(() => {});
+  } else if (view === 'groups') {
+    refreshConsumerGroups().catch(() => {});
+  }
 }
 
 async function refreshConsumerGroups() {
@@ -35,14 +64,22 @@ async function refresh() {
   const snap = await fetchState();
   applySnapshot(snap);
   renderAll();
-  if (appState.activeTab === 'groups' || appState.groupsLoaded) {
+  if (appState.activeView === 'topics') {
+    await ensureTopicSelected();
+    if (appState.inspectedTopic) {
+      await loadInspectedTopicMessages();
+    }
+  }
+  if (appState.activeView === 'groups' || appState.groupsLoaded) {
     await refreshConsumerGroups();
   }
 }
 
 function setupControls() {
+  initDrawer();
   setTopologyNodeChangeHandler(() => renderAll());
 
+  // Topbar actions
   document.getElementById('btn-refresh').addEventListener('click', () => {
     refresh().catch(() => {});
   });
@@ -53,6 +90,12 @@ function setupControls() {
     await refresh();
   });
 
+  // Left sidebar workspace navigation
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  // Topology node filter pills + jump to Topic Inspector
   for (const id of ['topo-node-filter', 'seq-node-filter']) {
     const pill = document.getElementById(id);
     if (pill) {
@@ -63,10 +106,71 @@ function setupControls() {
     }
   }
 
+  document.getElementById('btn-inspect-selected-topic').addEventListener('click', () => {
+    if (appState.selectedNode && appState.selectedNode.startsWith('kafka:')) {
+      const topicName = appState.selectedNode.slice('kafka:'.length);
+      switchView('topics');
+      selectTopicForInspection(topicName).catch(() => {});
+    }
+  });
+
   document.getElementById('trace-select').addEventListener('change', (ev) => {
     appState.selectedTrace = ev.target.value;
     renderTopology();
     renderSequence();
+  });
+
+  // Sync "Show Test Topics" toggles between Topology & Topics views
+  const toggleTestTopics = () => {
+    appState.showTestTopics = !appState.showTestTopics;
+    for (const id of ['btn-show-test-topics', 'btn-topics-show-test']) {
+      const btn = document.getElementById(id);
+      if (btn) btn.setAttribute('aria-pressed', String(appState.showTestTopics));
+    }
+    renderTopology();
+    renderTopicsSidebar();
+  };
+  document.getElementById('btn-show-test-topics').addEventListener('click', toggleTestTopics);
+  document.getElementById('btn-topics-show-test').addEventListener('click', toggleTestTopics);
+
+  // Topics & Messages workspace controls
+  document.getElementById('topics-search').addEventListener('input', (ev) => {
+    appState.topicsSearch = ev.target.value;
+    renderTopicsSidebar();
+  });
+
+  const topicsDlqBtn = document.getElementById('btn-topics-dlq-only');
+  topicsDlqBtn.addEventListener('click', () => {
+    appState.topicsDlqOnly = !appState.topicsDlqOnly;
+    topicsDlqBtn.setAttribute('aria-pressed', String(appState.topicsDlqOnly));
+    renderTopicsSidebar();
+  });
+
+  document.getElementById('topic-msg-search').addEventListener('input', (ev) => {
+    appState.topicMsgSearch = ev.target.value;
+    renderTopicDetailPane();
+  });
+
+  document.getElementById('topic-msg-limit').addEventListener('change', (ev) => {
+    appState.topicMsgLimit = Number(ev.target.value) || 50;
+    loadInspectedTopicMessages().catch(() => {});
+  });
+
+  document.getElementById('btn-reload-topic').addEventListener('click', () => {
+    loadInspectedTopicMessages().catch(() => {});
+  });
+
+  // Live Stream subtabs & filters
+  document.querySelectorAll('.subtab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.subtab;
+      appState.activeStreamTab = target;
+      document.querySelectorAll('.subtab').forEach((t) => {
+        t.setAttribute('aria-selected', String(t === btn));
+      });
+      document.getElementById('pane-cloudevents').hidden = target !== 'cloudevents';
+      document.getElementById('pane-messages').hidden = target !== 'messages';
+    });
   });
 
   document.getElementById('topic-filter').addEventListener('change', (ev) => {
@@ -93,22 +197,9 @@ function setupControls() {
     renderTables();
   });
 
-  document.querySelectorAll('.tab').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = btn.dataset.tab;
-      appState.activeTab = target;
-      document.querySelectorAll('.tab').forEach((t) => {
-        const active = t === btn;
-        t.classList.toggle('active', active);
-        t.setAttribute('aria-selected', String(active));
-      });
-      document.querySelectorAll('.tab-pane').forEach((pane) => {
-        pane.classList.toggle('active', pane.id === `pane-${target}`);
-      });
-      if (target === 'groups') {
-        refreshConsumerGroups().catch(() => {});
-      }
-    });
+  // Consumer Groups reload
+  document.getElementById('btn-reload-groups').addEventListener('click', () => {
+    refreshConsumerGroups().catch(() => {});
   });
 }
 
@@ -136,5 +227,5 @@ async function init() {
 }
 
 init().catch((err) => {
-  console.error('Failed to initialize Chronos Flow Inspector:', err);
+  console.error('Failed to initialize Chronos Inspector:', err);
 });

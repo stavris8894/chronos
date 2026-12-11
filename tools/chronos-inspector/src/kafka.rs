@@ -8,17 +8,18 @@
 //! domain-specific Protobuf schemas.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use chronos_proto::cloudevents::v1::{CloudEvent, cloud_event};
 use chronos_proto::cloudevents::{
     ATTR_CORRELATION_ID, ATTR_PARTITION_KEY, ATTR_SUBJECT, ATTR_TRACEPARENT, attr_str,
 };
 use chronos_proto::decode_proto;
-use rdkafka::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer, StreamConsumer};
 use rdkafka::message::{BorrowedMessage, Header, Headers as _, Message as _, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
+use rdkafka::{ClientConfig, Offset, TopicPartitionList};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -98,6 +99,68 @@ pub struct ReplayResult {
     pub ce_id: String,
 }
 
+/// Decoded message browsed directly from a Kafka topic partition.
+#[derive(Debug, Clone, Serialize)]
+pub struct TopicMessageRecord {
+    /// Topic name.
+    pub topic: String,
+    /// Partition index.
+    pub partition: i32,
+    /// Message offset within the partition.
+    pub offset: i64,
+    /// Broker/producer timestamp (ISO-8601 UTC) if present.
+    pub timestamp: Option<String>,
+    /// Partition key (UTF-8 lossy).
+    pub partition_key: String,
+    /// Whether this record is on a DLQ topic or carries DLQ headers.
+    pub is_dlq: bool,
+    /// `CloudEvent` ID (or synthetic `kafka:<topic>:<p>:<off>` for raw messages).
+    pub ce_id: String,
+    /// `CloudEvent` type (or `raw.kafka.message`).
+    pub ce_type: String,
+    /// `CloudEvent` source (or `kafka`).
+    pub ce_source: String,
+    /// `CloudEvent` subject.
+    pub ce_subject: String,
+    /// Correlation ID.
+    pub correlation_id: String,
+    /// W3C `traceparent`.
+    pub traceparent: String,
+    /// Kafka record headers as string key-value pairs.
+    pub headers: Value,
+    /// Decoded `CloudEvent` attributes and metadata.
+    pub attributes: Value,
+    /// Human-readable payload preview.
+    pub data_preview: String,
+    /// Pretty JSON value if the payload is valid UTF-8 JSON.
+    pub data_json: Option<Value>,
+    /// Payload size in bytes.
+    pub payload_bytes: usize,
+    /// Original topic before DLQ routing, if present.
+    pub dlq_original_topic: Option<String>,
+    /// DLQ error reason, if present.
+    pub dlq_error_reason: Option<String>,
+    /// DLQ retry attempts, if present.
+    pub dlq_attempts: Option<u32>,
+}
+
+/// Response payload for `GET /api/kafka/topics/{topic}/messages`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TopicMessagesResponse {
+    /// Topic name.
+    pub topic: String,
+    /// Whether this topic is a Dead-Letter Queue (`*.dlq`).
+    pub is_dlq: bool,
+    /// Optional partition filter applied.
+    pub partition_filter: Option<i32>,
+    /// Per-partition watermarks for the topic.
+    pub partitions: Vec<PartitionDetail>,
+    /// Total retained messages across all partitions.
+    pub total_messages: i64,
+    /// Browsed messages sorted newest-first (by timestamp / offset).
+    pub messages: Vec<TopicMessageRecord>,
+}
+
 /// Fetches per-partition watermarks (`low_offset`, `high_offset`, `message_count`, `leader`)
 /// for a specific Kafka topic.
 ///
@@ -166,6 +229,302 @@ pub async fn fetch_topic_details(brokers: &str, topic: &str) -> Result<TopicDeta
     })
     .await
     .map_err(|err| format!("topic inspection task failed: {err}"))?
+}
+
+/// Browses the most recent messages directly from a Kafka topic (or a single partition)
+/// without committing any consumer-group offsets.
+///
+/// # Errors
+///
+/// Returns an error message if the broker cannot be reached, the topic/partition does not
+/// exist, or reading records fails.
+#[allow(clippy::too_many_lines)]
+pub async fn fetch_topic_messages(
+    brokers: &str,
+    topic: &str,
+    partition_filter: Option<i32>,
+    limit: usize,
+) -> Result<TopicMessagesResponse, String> {
+    let brokers_owned = brokers.to_owned();
+    let topic_owned = topic.to_owned();
+    let max_messages = limit.clamp(1, 200);
+
+    tokio::task::spawn_blocking(move || {
+        let timeout = Duration::from_secs(3);
+        let group_id = format!(
+            "chronos-inspector-browse-{}",
+            &Uuid::new_v4().simple().to_string()[..8]
+        );
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", &brokers_owned)
+            .set("group.id", &group_id)
+            .set("client.id", "chronos-inspector-browser")
+            .set("enable.auto.commit", "false")
+            .set("enable.partition.eof", "false")
+            .create()
+            .map_err(|err| format!("failed to create Kafka browser consumer: {err}"))?;
+
+        let metadata = consumer
+            .fetch_metadata(Some(&topic_owned), timeout)
+            .map_err(|err| format!("failed to fetch topic metadata: {err}"))?;
+
+        let topic_meta = metadata
+            .topics()
+            .iter()
+            .find(|t| t.name() == topic_owned)
+            .ok_or_else(|| format!("topic '{topic_owned}' not found"))?;
+
+        if let Some(err) = topic_meta.error() {
+            return Err(format!("topic '{topic_owned}' metadata error: {err:?}"));
+        }
+
+        let mut partitions = Vec::with_capacity(topic_meta.partitions().len());
+        let mut total_messages: i64 = 0;
+
+        for p in topic_meta.partitions() {
+            let (low_offset, high_offset) = consumer
+                .fetch_watermarks(&topic_owned, p.id(), timeout)
+                .map_err(|err| {
+                    format!(
+                        "failed to fetch watermarks for '{topic_owned}' partition {}: {err}",
+                        p.id()
+                    )
+                })?;
+            let message_count = (high_offset - low_offset).max(0);
+            total_messages = total_messages.saturating_add(message_count);
+            partitions.push(PartitionDetail {
+                partition: p.id(),
+                low_offset,
+                high_offset,
+                message_count,
+                leader: p.leader(),
+            });
+        }
+
+        partitions.sort_by_key(|p| p.partition);
+
+        if let Some(pf) = partition_filter
+            && !partitions.iter().any(|p| p.partition == pf)
+        {
+            return Err(format!("partition {pf} not found on topic '{topic_owned}'"));
+        }
+
+        let target_partitions: Vec<&PartitionDetail> = partitions
+            .iter()
+            .filter(|p| p.message_count > 0 && partition_filter.is_none_or(|pf| p.partition == pf))
+            .collect();
+
+        let mut messages = Vec::new();
+        if !target_partitions.is_empty() {
+            let mut tpl = TopicPartitionList::new();
+            let mut expected_total: usize = 0;
+            let per_partition_cap = if partition_filter.is_some() {
+                max_messages
+            } else {
+                // Pull up to max_messages from each active partition so we never miss recent records
+                max_messages
+            };
+
+            for p in &target_partitions {
+                let cap_i64 = i64::try_from(per_partition_cap).unwrap_or(200);
+                let start_offset = (p.high_offset - cap_i64).max(p.low_offset);
+                let to_read = usize::try_from((p.high_offset - start_offset).max(0)).unwrap_or(0);
+                if to_read == 0 {
+                    continue;
+                }
+                tpl.add_partition_offset(&topic_owned, p.partition, Offset::Offset(start_offset))
+                    .map_err(|err| format!("failed to assign partition {}: {err}", p.partition))?;
+                expected_total = expected_total.saturating_add(to_read);
+            }
+
+            if expected_total > 0 {
+                consumer
+                    .assign(&tpl)
+                    .map_err(|err| format!("failed to assign topic partitions: {err}"))?;
+
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut empty_polls: u8 = 0;
+
+                while messages.len() < expected_total && Instant::now() < deadline {
+                    match consumer.poll(Duration::from_millis(120)) {
+                        Some(Ok(msg)) => {
+                            empty_polls = 0;
+                            messages.push(decode_topic_message(&msg));
+                        }
+                        Some(Err(err)) => {
+                            debug!(error = %err, "Kafka browse poll error");
+                            break;
+                        }
+                        None => {
+                            empty_polls = empty_polls.saturating_add(1);
+                            if empty_polls >= 4 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sort newest-first by timestamp (fallback to offset, then partition)
+        messages.sort_by(|a, b| {
+            b.timestamp
+                .cmp(&a.timestamp)
+                .then_with(|| b.offset.cmp(&a.offset))
+                .then_with(|| a.partition.cmp(&b.partition))
+        });
+        messages.truncate(max_messages);
+
+        Ok(TopicMessagesResponse {
+            is_dlq: is_dlq_topic(&topic_owned),
+            topic: topic_owned,
+            partition_filter,
+            partitions,
+            total_messages,
+            messages,
+        })
+    })
+    .await
+    .map_err(|err| format!("topic browse task failed: {err}"))?
+}
+
+fn decode_topic_message(msg: &BorrowedMessage<'_>) -> TopicMessageRecord {
+    let topic = msg.topic().to_owned();
+    let partition = msg.partition();
+    let offset = msg.offset();
+    let timestamp = msg
+        .timestamp()
+        .to_millis()
+        .and_then(|ms| DateTime::<Utc>::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339()));
+    let record_key = msg
+        .key()
+        .map_or_default(|b| String::from_utf8_lossy(b).into_owned());
+    let raw = msg.payload().unwrap_or_default();
+
+    let mut header_map = Map::new();
+    if let Some(headers) = msg.headers() {
+        for idx in 0..headers.count() {
+            let h = headers.get(idx);
+            let bytes = h.value.unwrap_or_default();
+            let val = String::from_utf8_lossy(bytes).into_owned();
+            header_map.insert(h.key.to_owned(), Value::String(val));
+        }
+    }
+
+    let dlq = extract_dlq_metadata(&header_map);
+    let is_dlq = is_dlq_topic(&topic) || dlq.original_topic.is_some() || dlq.error_reason.is_some();
+
+    if let Ok(ce) = decode_proto::<CloudEvent>(raw) {
+        let correlation_id = attr_str(&ce, ATTR_CORRELATION_ID)
+            .unwrap_or_default()
+            .to_owned();
+        let traceparent = attr_str(&ce, ATTR_TRACEPARENT)
+            .unwrap_or_default()
+            .to_owned();
+        let subject = attr_str(&ce, ATTR_SUBJECT).unwrap_or_default().to_owned();
+        let partition_key = if record_key.is_empty() {
+            attr_str(&ce, ATTR_PARTITION_KEY)
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            record_key
+        };
+
+        let (data_preview, payload_bytes) = preview_ce_data(&ce, raw.len());
+        let data_json = extract_ce_json(&ce);
+        let attrs_json = json!({
+            "spec_version": ce.spec_version,
+            "attributes": ce.attributes.keys().collect::<Vec<_>>(),
+        });
+
+        TopicMessageRecord {
+            topic,
+            partition,
+            offset,
+            timestamp,
+            partition_key,
+            is_dlq,
+            ce_id: ce.id,
+            ce_type: ce.r#type,
+            ce_source: ce.source,
+            ce_subject: subject,
+            correlation_id,
+            traceparent,
+            headers: Value::Object(header_map),
+            attributes: attrs_json,
+            data_preview,
+            data_json,
+            payload_bytes,
+            dlq_original_topic: dlq.original_topic,
+            dlq_error_reason: dlq.error_reason,
+            dlq_attempts: dlq.attempts,
+        }
+    } else {
+        decode_raw_topic_message(
+            topic, partition, offset, timestamp, record_key, raw, header_map, is_dlq, dlq,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_raw_topic_message(
+    topic: String,
+    partition: i32,
+    offset: i64,
+    timestamp: Option<String>,
+    partition_key: String,
+    raw: &[u8],
+    header_map: Map<String, Value>,
+    is_dlq: bool,
+    dlq: crate::state::DlqMetadata,
+) -> TopicMessageRecord {
+    let data_json = serde_json::from_slice::<Value>(raw).ok();
+    let preview = String::from_utf8(raw.to_vec()).map_or_else(
+        |_| format!("<binary {} bytes>", raw.len()),
+        |s| truncate_str(&s, 240),
+    );
+    let correlation_id = header_map
+        .get("ce_correlationid")
+        .or_else(|| header_map.get("x-correlation-id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let traceparent = header_map
+        .get("traceparent")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+
+    TopicMessageRecord {
+        ce_id: format!("kafka:{topic}:{partition}:{offset}"),
+        topic,
+        partition,
+        offset,
+        timestamp,
+        partition_key,
+        is_dlq,
+        ce_type: "raw.kafka.message".to_owned(),
+        ce_source: "kafka".to_owned(),
+        ce_subject: String::new(),
+        correlation_id,
+        traceparent,
+        headers: Value::Object(header_map),
+        attributes: json!({}),
+        data_preview: preview,
+        data_json,
+        payload_bytes: raw.len(),
+        dlq_original_topic: dlq.original_topic,
+        dlq_error_reason: dlq.error_reason,
+        dlq_attempts: dlq.attempts,
+    }
+}
+
+fn extract_ce_json(ce: &CloudEvent) -> Option<Value> {
+    match &ce.data {
+        Some(cloud_event::Data::TextData(text)) => serde_json::from_str::<Value>(text).ok(),
+        Some(cloud_event::Data::BinaryData(bytes)) => serde_json::from_slice::<Value>(bytes).ok(),
+        _ => None,
+    }
 }
 
 /// Fetches all active consumer groups and their connected members from the Kafka cluster.
@@ -581,7 +940,10 @@ fn normalize_source_node(source: &str) -> String {
     let trimmed = source
         .trim_start_matches("chronos://")
         .trim_start_matches("urn:service:")
-        .trim_start_matches("urn:");
+        .trim_start_matches("urn:")
+        .trim_start_matches("/services/")
+        .trim_start_matches("services/")
+        .trim_start_matches('/');
     if trimmed.is_empty() {
         "producer".to_owned()
     } else {
@@ -631,5 +993,16 @@ mod tests {
         assert!(keys.contains(&"x-chronos-replayed-from".to_owned()));
         assert!(!keys.contains(&"chronos_dlq_original_topic".to_owned()));
         assert!(!keys.contains(&"x-chronos-dlq-attempts".to_owned()));
+    }
+
+    #[test]
+    fn normalize_source_node_strips_common_prefixes() {
+        assert_eq!(normalize_source_node("/services/order-svc"), "order-svc");
+        assert_eq!(normalize_source_node("chronos://order-svc"), "order-svc");
+        assert_eq!(
+            normalize_source_node("urn:service:payment-svc"),
+            "payment-svc"
+        );
+        assert_eq!(normalize_source_node(""), "producer");
     }
 }

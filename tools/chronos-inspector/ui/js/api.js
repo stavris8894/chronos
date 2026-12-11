@@ -13,6 +13,24 @@ export async function fetchTopicDetails(topic) {
   return data;
 }
 
+export async function fetchTopicMessages(topic, { partition = null, limit = 50 } = {}) {
+  const params = new URLSearchParams();
+  if (partition !== null && partition !== undefined && partition !== '') {
+    params.set('partition', String(partition));
+  }
+  if (limit) {
+    params.set('limit', String(limit));
+  }
+  const qs = params.toString();
+  const url = `/api/kafka/topics/${encodeURIComponent(topic)}/messages${qs ? `?${qs}` : ''}`;
+  const res = await fetch(url);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function fetchConsumerGroups() {
   const res = await fetch('/api/kafka/groups');
   const data = await res.json().catch(() => ({}));
@@ -41,7 +59,7 @@ export async function clearAll() {
 
 export function connectSse(onUpdate, onStatus) {
   const es = new EventSource('/api/events');
-  es.onopen = () => onStatus('Live (SSE)', true);
+  es.onopen = () => onStatus('Live', true);
   es.onerror = () => onStatus('Reconnecting...', false);
   es.onmessage = (ev) => {
     try {

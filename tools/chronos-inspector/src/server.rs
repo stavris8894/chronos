@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::kafka::{fetch_consumer_groups, fetch_topic_details, replay_dlq_record};
+use crate::kafka::{
+    fetch_consumer_groups, fetch_topic_details, fetch_topic_messages, replay_dlq_record,
+};
 use crate::otlp::ingest_otlp_json;
 use crate::state::{IngestFlowRequest, InspectorSnapshot, InspectorState, RawKafkaRecord};
 
@@ -29,7 +31,19 @@ const JS_INSPECTOR: &str = include_str!("../ui/js/inspector.js");
 const JS_TOPOLOGY: &str = include_str!("../ui/js/topology.js");
 const JS_SEQUENCE: &str = include_str!("../ui/js/sequence.js");
 const JS_TABLES: &str = include_str!("../ui/js/tables.js");
+const JS_TOPICS: &str = include_str!("../ui/js/topics.js");
 const JS_MAIN: &str = include_str!("../ui/js/main.js");
+
+/// Query parameters for `GET /api/kafka/topics/{topic}/messages`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TopicMessagesQuery {
+    /// Optional single partition to inspect.
+    #[serde(default)]
+    pub partition: Option<i32>,
+    /// Maximum number of messages to return (default 50, max 200).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
 
 /// Request body for `POST /api/kafka/dlq/replay`.
 #[derive(Debug, Clone, Deserialize)]
@@ -54,6 +68,10 @@ pub fn build_router(state: InspectorState) -> Router {
         .route("/api/state", get(get_state))
         .route("/api/events", get(stream_events))
         .route("/api/kafka/topics/{topic}", get(get_topic_details))
+        .route(
+            "/api/kafka/topics/{topic}/messages",
+            get(get_topic_messages),
+        )
         .route("/api/kafka/groups", get(get_consumer_groups))
         .route("/api/kafka/dlq/replay", post(replay_dlq))
         .route("/api/telemetry/ingest", post(ingest_flow))
@@ -84,6 +102,7 @@ async fn serve_script(Path(file): Path<String>) -> impl IntoResponse {
         "topology.js" => JS_TOPOLOGY,
         "sequence.js" => JS_SEQUENCE,
         "tables.js" => JS_TABLES,
+        "topics.js" => JS_TOPICS,
         "main.js" => JS_MAIN,
         _ => return (StatusCode::NOT_FOUND, "script not found").into_response(),
     };
@@ -116,6 +135,34 @@ async fn get_topic_details(
 
     match fetch_topic_details(brokers, &topic).await {
         Ok(details) => (StatusCode::OK, Json(details)).into_response(),
+        Err(err) => {
+            let status = if err.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (status, Json(json!({ "error": err }))).into_response()
+        }
+    }
+}
+
+async fn get_topic_messages(
+    State(state): State<InspectorState>,
+    Path(topic): Path<String>,
+    Query(query): Query<TopicMessagesQuery>,
+) -> Response {
+    let brokers = state.kafka_brokers();
+    if brokers.is_empty() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Kafka observer is not configured (CHRONOS_KAFKA_BROKERS is empty)" })),
+        )
+            .into_response();
+    }
+
+    let limit = query.limit.unwrap_or(50);
+    match fetch_topic_messages(brokers, &topic, query.partition, limit).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(err) => {
             let status = if err.contains("not found") {
                 StatusCode::NOT_FOUND

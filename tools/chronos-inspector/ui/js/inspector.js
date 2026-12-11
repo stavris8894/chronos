@@ -1,11 +1,76 @@
-import { fetchTopicDetails, replayDlqMessage } from './api.js';
+import { replayDlqMessage } from './api.js';
+
+let currentCopyPayload = null;
+let drawerInitialized = false;
+
+export function initDrawer() {
+  if (drawerInitialized) return;
+  drawerInitialized = true;
+
+  const dialog = document.getElementById('detail-drawer');
+  const copyBtn = document.getElementById('btn-copy-json');
+
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      if (!currentCopyPayload) return;
+      try {
+        await navigator.clipboard.writeText(currentCopyPayload);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => {
+          copyBtn.textContent = orig;
+        }, 1400);
+      } catch {
+        // clipboard unavailable in insecure context
+      }
+    });
+  }
+
+  // Fallback light-dismiss for browsers without <dialog closedby="any"> (e.g. Safari)
+  if (dialog && !('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = outside(e);
+    });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && outside(e)) dialog.close();
+    });
+  }
+}
+
+function openDrawer(title, subtitle, copyData = null) {
+  initDrawer();
+  const dialog = document.getElementById('detail-drawer');
+  const titleEl = document.getElementById('drawer-title');
+  const metaEl = document.getElementById('inspector-meta');
+  const copyBtn = document.getElementById('btn-copy-json');
+
+  titleEl.textContent = title;
+  metaEl.textContent = subtitle;
+
+  if (copyData != null) {
+    currentCopyPayload = typeof copyData === 'string' ? copyData : JSON.stringify(copyData, null, 2);
+    copyBtn.hidden = false;
+  } else {
+    currentCopyPayload = null;
+    copyBtn.hidden = true;
+  }
+
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
 
 export function inspectFlowMessage(msg) {
-  const meta = document.getElementById('inspector-meta');
-  const body = document.getElementById('inspector-body');
-  meta.textContent = `Hop #${msg.seq} · ${msg.from} -> ${msg.to}`;
+  openDrawer(`Trace Hop #${msg.seq}`, `${msg.from} -> ${msg.to}`, msg);
 
+  const body = document.getElementById('inspector-body');
   body.innerHTML = '';
+
   const dl = buildKeyValueList([
     ['Correlation ID', msg.correlation_id || '—'],
     ['Traceparent', msg.traceparent || '—'],
@@ -17,21 +82,23 @@ export function inspectFlowMessage(msg) {
     ['Timestamp', msg.timestamp || '—'],
   ]);
 
-  const pre = document.createElement('pre');
-  pre.className = 'json-block';
-  pre.textContent = JSON.stringify(msg.payload ?? {}, null, 2);
-
-  body.append(dl, pre);
+  body.append(
+    buildSection('Metadata', dl),
+    buildJsonSection('Payload', msg.payload ?? {}),
+  );
 }
 
 export function inspectCloudEvent(ce) {
-  const meta = document.getElementById('inspector-meta');
-  const body = document.getElementById('inspector-body');
-  meta.textContent = `${ce.is_dlq ? 'DLQ ' : ''}CloudEvent · ${ce.topic} p${ce.partition}@${ce.offset}`;
+  const isDlq = Boolean(ce.is_dlq || ce.dlq_original_topic || ce.dlq_error_reason);
+  openDrawer(
+    isDlq ? 'DLQ CloudEvent' : 'Kafka CloudEvent',
+    `${ce.topic} · p${ce.partition}@${ce.offset}`,
+    ce,
+  );
 
+  const body = document.getElementById('inspector-body');
   body.innerHTML = '';
 
-  const isDlq = Boolean(ce.is_dlq || ce.dlq_original_topic || ce.dlq_error_reason);
   if (isDlq) {
     body.appendChild(buildDlqCard(ce));
   }
@@ -45,82 +112,66 @@ export function inspectCloudEvent(ce) {
     ['CE Subject', ce.ce_subject || '—'],
     ['Correlation ID', ce.correlation_id || '—'],
     ['Traceparent', ce.traceparent || '—'],
-    ['Data Preview', `${ce.data_preview} (${ce.payload_bytes} B)`],
+    ['Payload Size', `${ce.payload_bytes} B`],
   ]);
 
-  const pre = document.createElement('pre');
-  pre.className = 'json-block';
-  pre.textContent = JSON.stringify(ce.attributes ?? {}, null, 2);
-
-  body.append(dl, pre);
+  body.append(
+    buildSection('CloudEvent Envelope', dl),
+    buildTextSection('Data Preview', ce.data_preview || '<empty>'),
+    buildJsonSection('Attributes & Headers', ce.attributes ?? {}),
+  );
 }
 
-export async function inspectTopicDetails(topicName) {
-  const meta = document.getElementById('inspector-meta');
+export function inspectTopicMessage(msg) {
+  const isDlq = Boolean(msg.is_dlq || msg.dlq_original_topic || msg.dlq_error_reason);
+  openDrawer(
+    isDlq ? 'DLQ Topic Message' : 'Topic Message',
+    `${msg.topic} · partition ${msg.partition} @ offset ${msg.offset}`,
+    msg,
+  );
+
   const body = document.getElementById('inspector-body');
-  meta.textContent = `Topic · ${topicName}`;
-  body.innerHTML = '<div class="empty-state">Fetching partition watermarks from Kafka...</div>';
+  body.innerHTML = '';
 
-  try {
-    const details = await fetchTopicDetails(topicName);
-    meta.textContent = `Topic · ${details.topic} (${details.partition_count}p)`;
-    body.innerHTML = '';
+  if (isDlq) {
+    body.appendChild(buildDlqCard(msg));
+  }
 
-    const dl = buildKeyValueList([
-      ['Topic', details.topic],
-      ['Type', details.is_dlq ? 'Dead-Letter Queue (DLQ)' : 'Standard Topic'],
-      ['Partitions', String(details.partition_count)],
-      ['Total Messages', String(details.total_messages)],
-    ]);
+  const dl = buildKeyValueList([
+    ['Topic', msg.topic],
+    ['Partition / Offset', `p${msg.partition} @ ${msg.offset}`],
+    ['Timestamp', msg.timestamp || '—'],
+    ['Partition Key', msg.partition_key || '(unordered / NULL)'],
+    ['CE ID', msg.ce_id || '—'],
+    ['CE Type', msg.ce_type || '—'],
+    ['CE Source', msg.ce_source || '—'],
+    ['CE Subject', msg.ce_subject || '—'],
+    ['Correlation ID', msg.correlation_id || '—'],
+    ['Traceparent', msg.traceparent || '—'],
+    ['Payload Size', `${msg.payload_bytes} B`],
+  ]);
 
-    const table = document.createElement('table');
-    table.className = 'data-table mini-table';
-    table.innerHTML = `
-      <thead>
-        <tr>
-          <th>Partition</th>
-          <th>Low Offset</th>
-          <th>High Offset</th>
-          <th>Messages</th>
-          <th>Leader</th>
-        </tr>
-      </thead>
-    `;
-    const tbody = document.createElement('tbody');
-    if (!details.partitions || !details.partitions.length) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 5;
-      td.className = 'empty-state';
-      td.textContent = 'No partitions reported.';
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    } else {
-      for (const p of details.partitions) {
-        const tr = document.createElement('tr');
-        for (const val of [p.partition, p.low_offset, p.high_offset, p.message_count, p.leader]) {
-          const td = document.createElement('td');
-          td.textContent = String(val);
-          tr.appendChild(td);
-        }
-        tbody.appendChild(tr);
-      }
-    }
-    table.appendChild(tbody);
-    body.append(dl, table);
-  } catch (err) {
-    body.innerHTML = '';
-    const msg = document.createElement('div');
-    msg.className = 'empty-state';
-    msg.textContent = `Failed to load topic watermarks: ${err.message}`;
-    body.appendChild(msg);
+  body.appendChild(buildSection('Message Metadata', dl));
+
+  if (msg.data_json != null) {
+    body.appendChild(buildJsonSection('Decoded JSON Payload', msg.data_json));
+  } else {
+    body.appendChild(buildTextSection('Payload Preview', msg.data_preview || '<empty>'));
+  }
+
+  const headerKeys = msg.headers && typeof msg.headers === 'object' ? Object.keys(msg.headers) : [];
+  if (headerKeys.length > 0) {
+    body.appendChild(buildJsonSection('Kafka Headers', msg.headers));
+  }
+  if (msg.attributes && Object.keys(msg.attributes).length > 0) {
+    body.appendChild(buildJsonSection('CloudEvent Attributes', msg.attributes));
   }
 }
 
 export function inspectConsumerGroup(group) {
-  const meta = document.getElementById('inspector-meta');
+  openDrawer('Consumer Group', group.name, group);
+
   const body = document.getElementById('inspector-body');
-  meta.textContent = `Consumer Group · ${group.name}`;
   body.innerHTML = '';
 
   const dl = buildKeyValueList([
@@ -162,14 +213,41 @@ export function inspectConsumerGroup(group) {
     }
   }
   table.appendChild(tbody);
-  body.append(dl, table);
+
+  body.append(
+    buildSection('Group Summary', dl),
+    buildSection('Active Members', table),
+  );
+}
+
+function buildSection(title, contentEl) {
+  const wrap = document.createElement('section');
+  const h = document.createElement('h2');
+  h.className = 'drawer-section-title';
+  h.textContent = title;
+  wrap.append(h, contentEl);
+  return wrap;
+}
+
+function buildJsonSection(title, value) {
+  const pre = document.createElement('pre');
+  pre.className = 'json-block';
+  pre.textContent = JSON.stringify(value, null, 2);
+  return buildSection(title, pre);
+}
+
+function buildTextSection(title, text) {
+  const pre = document.createElement('pre');
+  pre.className = 'json-block';
+  pre.textContent = text;
+  return buildSection(title, pre);
 }
 
 function buildDlqCard(ce) {
   const card = document.createElement('div');
   card.className = 'dlq-card';
 
-  const heading = document.createElement('h3');
+  const heading = document.createElement('h2');
   heading.textContent = 'Dead-Letter Queue (DLQ) Record';
   card.appendChild(heading);
 
@@ -224,7 +302,7 @@ function buildDlqCard(ce) {
 
     try {
       const res = await replayDlqMessage({
-        seq: ce.seq,
+        seq: ce.seq ?? null,
         ce_id: ce.ce_id,
         target_topic: targetTopic,
       });
