@@ -5,3 +5,6 @@
 .DS_Store
 .idea/
 .vscode/
+/website/book
+/website/mermaid.min.js
+/website/mermaid-init.js
