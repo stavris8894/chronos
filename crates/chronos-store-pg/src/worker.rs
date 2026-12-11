@@ -110,7 +110,22 @@ where
     /// If [`PgProjectionWorkerConfig::leader_lock_name`] is set, only the pod
     /// holding the PostgreSQL advisory lock runs the projection loop while other
     /// replicas remain in standby with automatic failover.
+    ///
+    /// Returns [`ChronosError::Configuration`] immediately if leader election
+    /// is enabled with a process-local [`CheckpointStore`] (such as
+    /// `InMemoryCheckpointStore` in Zero-Extra-DB mode), because standby pods
+    /// would never populate their local `InMemoryReadStore`.
     pub async fn run(&self, shutdown: watch::Receiver<bool>) -> Result<(), ChronosError> {
+        if self.config.leader_lock_name.is_some() && !self.runner.checkpoints_are_shared() {
+            return Err(ChronosError::Configuration(
+                "PgLeaderElection cannot be enabled on PgProjectionWorker with a local/in-memory \
+                 CheckpointStore (Zero-Extra-DB mode): standby pods would never populate their \
+                 local InMemoryReadStore. Remove `with_leader_election(...)` for Zero-Extra-DB \
+                 mode, or use a shared `PgCheckpointStore` (Dedicated Read DB #2)."
+                    .to_owned(),
+            ));
+        }
+
         if let Some(lock_name) = &self.config.leader_lock_name {
             let election = PgLeaderElection::new(self.write_pool.clone(), lock_name);
             return election
@@ -205,5 +220,36 @@ where
                 warn!(error = %err, "projection catch_up failed; will retry on next tick/notify");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chronos_core::memory::InMemoryCheckpointStore;
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_leader_election_with_in_memory_checkpoint_store() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://chronos:chronos@localhost:5432/chronos_write")
+            .expect("lazy pool");
+        let store = Arc::new(PgEventStore::new(pool.clone()));
+        let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+        let runner = Arc::new(ProjectionRunner::new(store, checkpoints));
+
+        let worker = PgProjectionWorker::with_config(
+            pool,
+            runner,
+            PgProjectionWorkerConfig::default().with_leader_election("invalid-zero-extra-db"),
+        );
+
+        let (_tx, rx) = watch::channel(false);
+        let err = worker
+            .run(rx)
+            .await
+            .expect_err("leader election must fail fast in Zero-Extra-DB mode");
+        assert!(matches!(err, ChronosError::Configuration(_)));
     }
 }

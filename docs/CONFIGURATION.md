@@ -81,7 +81,7 @@ Controls Kafka / broker partition routing and CNCF CloudEvents `partitionkey` (`
 | `batch_size` | `usize` | `100` | Maximum events fetched per `ProjectionRunner::catch_up` batch. |
 | `poll_interval` | `Duration` | `2s` | Fallback polling interval in case a `NOTIFY` is missed during a reconnect. |
 | `error_backoff` | `Duration` | `500ms` | Backoff delay after transient listener or projection errors. |
-| `leader_lock_name` | `Option<String>` | `None` | Optional PostgreSQL advisory lock name (`with_leader_election("...")`) so only 1 pod projects into a shared Read DB #2 at a time (automatic failover). Leave `None` for per-pod `InMemoryReadStore` caches. |
+| `leader_lock_name` | `Option<String>` | `None` | Optional PostgreSQL advisory lock name (`with_leader_election("...")`) so only 1 pod projects into a shared Read DB #2 at a time (automatic failover). Leave `None` for per-pod `InMemoryReadStore` caches — enabling it with a process-local `InMemoryCheckpointStore` returns `ChronosError::Configuration` at startup. |
 
 ### `PgLeaderElectionConfig`
 
