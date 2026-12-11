@@ -1,0 +1,20 @@
+[package]
+name = "ecommerce-contracts"
+description = "Shared public gRPC service APIs and Kafka CloudEvents wire contracts for the Chronos E-Commerce microservices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+chronos-core.workspace = true
+prost.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true

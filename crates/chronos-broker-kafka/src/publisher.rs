@@ -64,11 +64,26 @@ impl KafkaPublisherConfig {
 /// Kafka / Redpanda implementation of [`BrokerPublisher`].
 ///
 /// Configured with `enable.idempotence = true` and `acks = all` by default so
-/// retries inside `librdkafka` never duplicate messages within a broker session.
+/// retries inside `librdkafka` preserve strict in-partition FIFO ordering and
+/// never duplicate messages within a broker session.
+///
+/// Ordering behavior per [`OutboxEnvelope`]:
+/// - Non-empty `partition_key` -> sets the Kafka record key so all messages with
+///   that key land on the exact same partition in strict order.
+/// - Empty `partition_key` (`OrderingKey::Unordered`) -> omits the Kafka record key
+///   (`NULL` key) so Kafka's partitioner distributes messages across all partitions.
 #[derive(Clone)]
 pub struct KafkaPublisher {
     producer: FutureProducer,
     delivery_timeout: Duration,
+}
+
+impl std::fmt::Debug for KafkaPublisher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KafkaPublisher")
+            .field("delivery_timeout", &self.delivery_timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl KafkaPublisher {
@@ -114,10 +129,13 @@ impl BrokerPublisher for KafkaPublisher {
         let header_pairs = build_cloudevent_headers(event);
         let headers = to_rdkafka_headers(&header_pairs);
 
-        let record = FutureRecord::to(&envelope.topic)
-            .key(&envelope.partition_key)
+        let mut record = FutureRecord::to(&envelope.topic)
             .payload(payload.as_ref())
             .headers(headers);
+
+        if !envelope.partition_key.is_empty() {
+            record = record.key(&envelope.partition_key);
+        }
 
         let (partition, offset) = self
             .producer
@@ -133,6 +151,11 @@ impl BrokerPublisher for KafkaPublisher {
         debug!(
             message_id = envelope.message_id,
             topic = envelope.topic,
+            partition_key = if envelope.partition_key.is_empty() {
+                "<unordered>"
+            } else {
+                envelope.partition_key.as_str()
+            },
             partition,
             offset,
             "published CloudEvent to Kafka"
@@ -150,7 +173,9 @@ impl BrokerPublisher for KafkaPublisher {
             .payload(payload.as_ref())
             .headers(headers);
 
-        if let Some(key) = &record.partition_key {
+        if let Some(key) = &record.partition_key
+            && !key.is_empty()
+        {
             kafka_record = kafka_record.key(key);
         }
 

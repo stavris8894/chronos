@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true
@@ -21,5 +25,5 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-chronos-store-pg = { path = "../chronos-store-pg" }
+chronos-store-pg.workspace = true
 sqlx.workspace = true

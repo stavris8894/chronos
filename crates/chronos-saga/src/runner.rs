@@ -108,6 +108,12 @@ pub struct SagaRunner<S> {
     store: Arc<S>,
 }
 
+impl<S> std::fmt::Debug for SagaRunner<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SagaRunner").finish_non_exhaustive()
+    }
+}
+
 impl<S> SagaRunner<S>
 where
     S: EventStore,
@@ -213,6 +219,42 @@ where
         self.drive(definition, state, &metadata).await
     }
 
+    /// Idempotently starts a Saga or resumes it if `saga_id` already exists in the
+    /// [`EventStore`].
+    ///
+    /// Useful for retried upstream commands (e.g., a gRPC `PlaceOrder` retried with the
+    /// same `order_id` and `x-idempotency-key`):
+    /// - If the Saga never started, starts and runs it normally.
+    /// - If the Saga is already `Completed`, `Compensated`, or `Failed`, immediately
+    ///   returns its persisted terminal [`SagaOutcome`] without re-running any step.
+    /// - If the Saga was interrupted mid-flight, finishes driving it from its last
+    ///   persisted checkpoint.
+    pub async fn execute_or_resume<Ctx>(
+        &self,
+        definition: &SagaDefinition<Ctx>,
+        saga_id: &str,
+        initial_ctx: Ctx,
+        metadata: Metadata,
+    ) -> Result<SagaOutcome<Ctx>, ChronosError>
+    where
+        Ctx: Message + Default + Clone + Send + Sync + 'static,
+    {
+        if let Some(existing) = self.load_state(definition, saga_id).await? {
+            return self.drive(definition, existing, &metadata).await;
+        }
+
+        match self
+            .execute(definition, saga_id, initial_ctx, metadata.clone())
+            .await
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(ChronosError::ConcurrencyConflict { .. }) => {
+                self.resume(definition, saga_id, metadata).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Resumes an existing Saga instance from its last persisted step in [`EventStore`].
     ///
     /// - If already `Completed`, `Compensated`, or `Failed`, returns its terminal
@@ -277,7 +319,12 @@ where
                 continue;
             }
 
-            if let Err(reason) = run_step_forward(step.as_ref(), &mut state.context, metadata).await
+            let step_meta = metadata
+                .clone()
+                .idempotency_key(format!("saga:{}:step:{step_name}", state.saga_id));
+
+            if let Err(reason) =
+                run_step_forward(step.as_ref(), &mut state.context, &step_meta).await
             {
                 warn!(
                     saga_id = state.saga_id,
@@ -394,8 +441,12 @@ where
                     ))
                 })?;
 
+            let comp_meta = metadata
+                .clone()
+                .idempotency_key(format!("saga:{}:comp:{step_name}", state.saga_id));
+
             if let Err(comp_err) =
-                run_step_compensate(step.as_ref(), &mut state.context, metadata).await
+                run_step_compensate(step.as_ref(), &mut state.context, &comp_meta).await
             {
                 return self
                     .record_compensation_failure(
@@ -531,7 +582,11 @@ where
             event_type: event.event_type().to_owned(),
             schema_version: event.schema_version(),
             payload: encode_proto(event),
-            metadata: metadata.clone(),
+            // Clear caller's outer idempotency_key on internal Saga journal events:
+            // a single Saga stream appends multiple sequential lifecycle events guarded
+            // by `ExpectedVersion` (NoStream / Exact(v)), while forward & compensation
+            // steps receive deterministic per-step idempotency keys.
+            metadata: metadata.clone().without_idempotency_key(),
         };
         let res = self
             .store

@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package payment.internal.v1;
+
+// Private internal domain events owned exclusively by `payment-svc`.
+message PaymentDomainEvent {
+  oneof kind {
+    PaymentCharged charged = 1;
+    PaymentRefunded refunded = 2;
+  }
+}
+
+message PaymentCharged {
+  string order_id = 1;
+  string customer_id = 2;
+  uint64 amount_cents = 3;
+}
+
+message PaymentRefunded {
+  string reason = 1;
+}
+
+message PaymentSnapshot {
+  string order_id = 1;
+  string customer_id = 2;
+  uint64 amount_cents = 3;
+  bool charged = 4;
+  bool refunded = 5;
+}

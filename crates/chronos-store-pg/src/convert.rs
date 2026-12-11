@@ -118,6 +118,7 @@ mod tests {
             causation_id: "cause-1".to_owned(),
             traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_owned(),
             headers,
+            idempotency_key: "idem-1".to_owned(),
         };
 
         let encoded = encode_metadata(&meta);

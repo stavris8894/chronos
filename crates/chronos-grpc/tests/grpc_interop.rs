@@ -174,3 +174,43 @@ fn chronos_errors_map_to_idiomatic_grpc_status_codes() {
         Code::FailedPrecondition
     );
 }
+
+#[tokio::test]
+async fn idempotency_key_propagates_across_grpc_headers_and_respects_explicit_override() {
+    let outer_meta = Metadata::with_correlation_id("corr-idem")
+        .traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        .idempotency_key("outer-key-1");
+
+    // 1. Task-local ClientMetadataInterceptor injects x-idempotency-key when absent.
+    let intercepted = with_metadata_scope(outer_meta.clone(), async {
+        let mut client = ClientMetadataInterceptor::from_task_local();
+        client.call(Request::new(())).expect("client intercept")
+    })
+    .await;
+
+    let mut server = ServerMetadataInterceptor::new();
+    let received = server.call(intercepted).expect("server intercept");
+    assert_eq!(
+        received.chronos_metadata().idempotency_key.as_deref(),
+        Some("outer-key-1")
+    );
+
+    // 2. Explicit per-request x-idempotency-key is preserved and NOT clobbered by task-local metadata.
+    let step_meta = Metadata::default().idempotency_key("saga:1:step:charge");
+    let explicit_req = Request::new(())
+        .with_chronos_metadata(&step_meta)
+        .expect("attach step key");
+
+    let overridden = with_metadata_scope(outer_meta, async move {
+        let mut client = ClientMetadataInterceptor::from_task_local();
+        client.call(explicit_req).expect("client intercept")
+    })
+    .await;
+
+    let extracted = extract_metadata(overridden.metadata());
+    assert_eq!(extracted.correlation_id, "corr-idem");
+    assert_eq!(
+        extracted.idempotency_key.as_deref(),
+        Some("saga:1:step:charge")
+    );
+}

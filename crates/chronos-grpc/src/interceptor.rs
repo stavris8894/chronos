@@ -7,7 +7,7 @@ use tonic::service::Interceptor;
 use tonic::{Request, Status};
 use tracing::debug;
 
-use crate::metadata::{extract_or_new_metadata, inject_metadata};
+use crate::metadata::{extract_or_new_metadata, inject_metadata_if_absent};
 use crate::status::chronos_error_to_status;
 
 tokio::task_local! {
@@ -90,7 +90,7 @@ impl Interceptor for ClientMetadataInterceptor {
     fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
         let meta_opt = self.fixed.clone().or_else(current_metadata);
         if let Some(meta) = meta_opt {
-            inject_metadata(&meta, request.metadata_mut())
+            inject_metadata_if_absent(&meta, request.metadata_mut())
                 .map_err(|err| chronos_error_to_status(&err))?;
         }
         Ok(request)

@@ -32,6 +32,7 @@ fn sample_metadata() -> EventMetadata {
         causation_id: "0194f3a1-8c2d-7b3e-9a4b-abcdef123456".to_owned(),
         traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_owned(),
         headers,
+        idempotency_key: "req-0194f3a1".to_owned(),
     }
 }
 

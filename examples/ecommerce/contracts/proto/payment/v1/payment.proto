@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package ecommerce.payment.v1;
+
+// Public gRPC API exposed by `payment-svc`.
+service PaymentService {
+  rpc ChargePayment(ChargePaymentRequest) returns (ChargePaymentResponse);
+  rpc RefundPayment(RefundPaymentRequest) returns (RefundPaymentResponse);
+}
+
+message ChargePaymentRequest {
+  string payment_id = 1;
+  string order_id = 2;
+  string customer_id = 3;
+  uint64 amount_cents = 4;
+}
+
+message ChargePaymentResponse {
+  string payment_id = 1;
+  string status = 2;
+}
+
+message RefundPaymentRequest {
+  string payment_id = 1;
+  string reason = 2;
+}
+
+message RefundPaymentResponse {
+  string payment_id = 1;
+  string status = 2;
+}

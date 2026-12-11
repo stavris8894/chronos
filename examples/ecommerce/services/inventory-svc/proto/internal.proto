@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package inventory.internal.v1;
+
+// Private internal domain events owned exclusively by `inventory-svc`.
+message InventoryDomainEvent {
+  oneof kind {
+    StockSeeded seeded = 1;
+    StockReserved reserved = 2;
+    StockReleased released = 3;
+  }
+}
+
+message StockSeeded {
+  uint32 quantity = 1;
+}
+
+message StockReserved {
+  string order_id = 1;
+  uint32 quantity = 2;
+}
+
+message StockReleased {
+  string order_id = 1;
+  uint32 quantity = 2;
+}
+
+message InventorySnapshot {
+  uint32 available = 1;
+  uint32 reserved = 2;
+}

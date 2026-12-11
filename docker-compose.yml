@@ -1,7 +1,21 @@
+# Shared Chronos Infrastructure (PostgreSQL Database-per-Service, Redpanda/Kafka, Jaeger)
+#
+# Usage:
+#   # Start infrastructure only (for running live integration tests or local Cargo services):
+#   docker compose up -d --wait
+#
+#   # Start infrastructure + E-Commerce microservices + Flow Inspector UI:
+#   docker compose -f docker-compose.yml -f examples/ecommerce/docker-compose.yml up -d --build
+
 services:
-  # Single PostgreSQL instance hosting two isolated databases:
-  # - `chronos_write` (Write DB #1: Event Store, Snapshots, Outbox, Inbox)
-  # - `chronos_read`  (Dedicated Read DB #2: Projections & Checkpoints)
+  # Single PostgreSQL instance hosting strictly isolated logical databases —
+  # one dedicated database per microservice (Database-per-Service pattern):
+  # - `inventory_db`               : inventory-svc Write DB (Event Store + Idempotency)
+  # - `payment_db`                 : payment-svc Write DB (Event Store + Idempotency)
+  # - `order_write_db`             : order-svc Write DB (Events, Saga, Outbox, Idempotency)
+  # - `order_read_db`              : order-svc Dedicated CQRS Read DB #2
+  # - `notification_db`            : notification-svc Transactional Inbox DB
+  # - `chronos_write` / `_read`    : framework-level integration test DBs
   postgres:
     image: postgres:17-alpine
     container_name: chronos-postgres
@@ -13,14 +27,20 @@ services:
       - "5432:5432"
     volumes:
       - chronos_pg_data:/var/lib/postgresql/data
-      - ./docker/postgres/init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
+    configs:
+      - source: postgres_init_dbs
+        target: /docker-entrypoint-initdb.d/01-init-dbs.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U chronos -d chronos_write && pg_isready -U chronos -d chronos_read"]
+      test:
+        [
+          "CMD-SHELL",
+          "for db in chronos_write chronos_read inventory_db payment_db order_write_db order_read_db notification_db; do psql -U chronos -d \"$$db\" -c 'SELECT 1' >/dev/null 2>&1 || exit 1; done",
+        ]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  # Redpanda (Kafka-compatible broker for Phase 3 Outbox Relay, Inbox & Sagas)
+  # Redpanda (Kafka-compatible broker with 6 default partitions for ordering & parallelism)
   redpanda:
     image: docker.redpanda.com/redpandadata/redpanda:v24.3.10
     container_name: chronos-redpanda
@@ -35,6 +55,8 @@ services:
       - --memory 512M
       - --overprovisioned
       - --mode dev-container
+      - --default-log-level=info
+      - --set redpanda.default_topic_partitions=6
     ports:
       - "19092:19092"
       - "18082:18082"
@@ -54,6 +76,16 @@ services:
       - "16686:16686" # Jaeger Web UI
       - "4317:4317"   # OTLP gRPC
       - "4318:4318"   # OTLP HTTP
+
+configs:
+  postgres_init_dbs:
+    content: |
+      CREATE DATABASE chronos_read;
+      CREATE DATABASE inventory_db;
+      CREATE DATABASE payment_db;
+      CREATE DATABASE order_write_db;
+      CREATE DATABASE order_read_db;
+      CREATE DATABASE notification_db;
 
 volumes:
   chronos_pg_data:

@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package ecommerce.inventory.v1;
+
+// Public gRPC API exposed by `inventory-svc`.
+service InventoryService {
+  rpc SeedStock(SeedStockRequest) returns (StockResponse);
+  rpc ReserveStock(ReserveStockRequest) returns (ReserveStockResponse);
+  rpc ReleaseStock(ReleaseStockRequest) returns (StockResponse);
+  rpc GetStock(GetStockRequest) returns (StockResponse);
+}
+
+message SeedStockRequest {
+  string sku = 1;
+  uint32 quantity = 2;
+}
+
+message ReserveStockRequest {
+  string sku = 1;
+  string order_id = 2;
+  uint32 quantity = 3;
+}
+
+message ReserveStockResponse {
+  string reservation_id = 1;
+  uint32 remaining_available = 2;
+}
+
+message ReleaseStockRequest {
+  string sku = 1;
+  string order_id = 2;
+  uint32 quantity = 3;
+}
+
+message GetStockRequest {
+  string sku = 1;
+}
+
+message StockResponse {
+  string sku = 1;
+  uint32 available = 2;
+  uint32 reserved = 3;
+}

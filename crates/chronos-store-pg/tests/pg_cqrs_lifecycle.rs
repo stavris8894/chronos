@@ -867,3 +867,149 @@ async fn pg_inbox_deduplication_is_idempotent_per_consumer_group() {
             .expect("other consumer group mark")
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+#[ignore = "requires running PostgreSQL Write DB & Read DB #2 (`docker compose up -d`)"]
+async fn pg_write_side_idempotency_and_read_view_sequence_guard() {
+    let _guard = LIVE_DB_LOCK.lock().await;
+    let (write_store, checkpoints, read_pool) = connect_and_reset_dbs().await;
+    let write_store = Arc::new(write_store);
+    let checkpoints = Arc::new(checkpoints);
+
+    let handler: Arc<CommandHandler<Order, _, _>> = Arc::new(CommandHandler::new(
+        Arc::clone(&write_store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    ));
+
+    // 1. Concurrent race: 5 tasks submit the exact same Create command + idempotency_key.
+    let mut tasks = Vec::new();
+    for _ in 0..5 {
+        let h = Arc::clone(&handler);
+        tasks.push(tokio::spawn(async move {
+            h.execute(
+                "ord-pg-idem",
+                OrderCommand::Create {
+                    customer_id: "cust-race".into(),
+                },
+                Metadata::with_correlation_id("corr-race").idempotency_key("pg-req-create-1"),
+            )
+            .await
+            .expect("concurrent idempotent execute succeeds")
+        }));
+    }
+
+    let mut fresh_count = 0usize;
+    let mut dedup_count = 0usize;
+    let mut first_event_id: Option<String> = None;
+    for task in tasks {
+        let res = task.await.expect("task join");
+        assert_eq!(res.append.new_version, 1);
+        let eid = res.append.recorded_events[0].event_id.clone();
+        if let Some(ref expected_id) = first_event_id {
+            assert_eq!(&eid, expected_id);
+        } else {
+            first_event_id = Some(eid);
+        }
+        if res.append.deduplicated {
+            dedup_count += 1;
+        } else {
+            fresh_count += 1;
+        }
+    }
+
+    assert_eq!(fresh_count, 1, "exactly 1 concurrent request should commit");
+    assert_eq!(dedup_count, 4, "4 concurrent retries should deduplicate");
+    assert_eq!(
+        write_store
+            .stream_event_count("order", "ord-pg-idem")
+            .await
+            .expect("event count"),
+        1
+    );
+
+    // 2. Post-compaction retry on Complete still deduplicates and writes 0 extra outbox rows.
+    let complete_meta =
+        Metadata::with_correlation_id("corr-race").idempotency_key("pg-req-complete-1");
+    let c1 = handler
+        .execute(
+            "ord-pg-idem",
+            OrderCommand::Complete {
+                order_id: "ord-pg-idem".into(),
+                receipt_id: "rcpt-pg-idem".into(),
+            },
+            complete_meta.clone(),
+        )
+        .await
+        .expect("complete");
+    assert!(!c1.append.deduplicated);
+
+    handler
+        .compact("ord-pg-idem", true)
+        .await
+        .expect("compact after complete");
+
+    let c2 = handler
+        .execute(
+            "ord-pg-idem",
+            OrderCommand::Complete {
+                order_id: "ord-pg-idem".into(),
+                receipt_id: "rcpt-pg-idem".into(),
+            },
+            complete_meta,
+        )
+        .await
+        .expect("post-compaction retry deduplicates");
+    assert!(c2.append.deduplicated);
+    assert_eq!(
+        c2.append.queued_outbox[0].message_id,
+        c1.append.queued_outbox[0].message_id
+    );
+    assert_eq!(
+        write_store
+            .pending_outbox(10)
+            .await
+            .expect("pending outbox")
+            .len(),
+        1
+    );
+
+    // 3. Dedicated Read DB #2 per-row `last_global_sequence` guard prevents double-counting!
+    let read_store = PgProtoReadStore::<OrderSummaryView>::new(read_pool, "order_summary_guard");
+    let applied = read_store
+        .apply_at("ord-pg-idem", 10, OrderSummaryView::default, |v| {
+            v.item_count += 1;
+        })
+        .await
+        .expect("first apply_at");
+    assert!(matches!(applied, ReadApplyOutcome::Applied(ref v) if v.item_count == 1));
+
+    let dup = read_store
+        .apply_at("ord-pg-idem", 10, OrderSummaryView::default, |v| {
+            v.item_count += 1;
+        })
+        .await
+        .expect("duplicate apply_at");
+    assert_eq!(dup, ReadApplyOutcome::SkippedDuplicate);
+
+    let stored = read_store
+        .get("ord-pg-idem")
+        .await
+        .expect("get view")
+        .expect("view exists");
+    assert_eq!(stored.item_count, 1);
+
+    assert!(
+        !read_store
+            .upsert_at("ord-pg-idem", 10, &OrderSummaryView::default())
+            .await
+            .expect("stale upsert_at skipped")
+    );
+    assert!(
+        read_store
+            .upsert_at("ord-pg-idem", 11, &OrderSummaryView::default())
+            .await
+            .expect("newer upsert_at applied")
+    );
+}

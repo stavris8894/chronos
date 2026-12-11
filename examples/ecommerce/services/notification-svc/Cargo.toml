@@ -1,0 +1,23 @@
+[package]
+name = "notification-svc"
+description = "Kafka CloudEvents v1.0 consumer microservice with Transactional Inbox deduplication built on Chronos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chronos-broker-kafka.workspace = true
+chronos-core.workspace = true
+chronos-proto.workspace = true
+chronos-store-pg.workspace = true
+ecommerce-contracts = { path = "../../contracts" }
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

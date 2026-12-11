@@ -2,7 +2,9 @@
 -- 1. chronos_streams   : Authoritative per-aggregate head version & row-level concurrency lock
 -- 2. chronos_events    : Append-only Protobuf domain events + compacted checkpoint records
 -- 3. chronos_snapshots : Latest point-in-time Protobuf aggregate snapshots
--- 4. chronos_outbox    : Transactional Outbox storing CNCF CloudEvents v1.0 Protobuf messages
+-- 4. chronos_outbox      : Transactional Outbox storing CNCF CloudEvents v1.0 Protobuf messages
+-- 5. chronos_inbox       : Transactional Inbox deduplicating consumed CloudEvents
+-- 6. chronos_idempotency : Write-side command/event idempotency records (Protobuf AppendResult)
 
 CREATE TABLE IF NOT EXISTS chronos_streams (
     aggregate_type  TEXT NOT NULL,
@@ -70,4 +72,17 @@ CREATE TABLE IF NOT EXISTS chronos_inbox (
     processed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     PRIMARY KEY (consumer_group, message_id)
+);
+
+-- 6. chronos_idempotency : Write-side command/event deduplication table
+-- Checked and written atomically inside the same ACID transaction as chronos_events + chronos_outbox.
+CREATE TABLE IF NOT EXISTS chronos_idempotency (
+    aggregate_type  TEXT NOT NULL,
+    aggregate_id    TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    new_version     BIGINT NOT NULL CHECK (new_version >= 0),
+    payload         BYTEA NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    PRIMARY KEY (aggregate_type, aggregate_id, idempotency_key)
 );

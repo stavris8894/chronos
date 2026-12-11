@@ -7,7 +7,12 @@ members = [
     "crates/chronos-broker-kafka",
     "crates/chronos-grpc",
     "crates/chronos-saga",
-    "examples/ecommerce-saga",
+    "examples/ecommerce/contracts",
+    "examples/ecommerce/services/inventory-svc",
+    "examples/ecommerce/services/payment-svc",
+    "examples/ecommerce/services/order-svc",
+    "examples/ecommerce/services/notification-svc",
+    "examples/ecommerce/flow-inspector",
 ]
 
 [workspace.package]
@@ -15,15 +20,19 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/stavris8894/chronos"
+keywords = ["event-sourcing", "cqrs", "saga", "cloudevents", "protobuf"]
+categories = ["asynchronous", "database", "network-programming"]
 
 [workspace.dependencies]
-# Internal crates
-chronos-proto = { path = "crates/chronos-proto" }
-chronos-core = { path = "crates/chronos-core" }
-chronos-store-pg = { path = "crates/chronos-store-pg" }
-chronos-broker-kafka = { path = "crates/chronos-broker-kafka" }
-chronos-grpc = { path = "crates/chronos-grpc" }
-chronos-saga = { path = "crates/chronos-saga" }
+# Internal crates (version + path required for crates.io publishing)
+chronos-proto = { version = "0.1.0", path = "crates/chronos-proto" }
+chronos-core = { version = "0.1.0", path = "crates/chronos-core" }
+chronos-store-pg = { version = "0.1.0", path = "crates/chronos-store-pg" }
+chronos-broker-kafka = { version = "0.1.0", path = "crates/chronos-broker-kafka" }
+chronos-grpc = { version = "0.1.0", path = "crates/chronos-grpc" }
+chronos-saga = { version = "0.1.0", path = "crates/chronos-saga" }
 
 # Async runtime & traits
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -36,6 +45,10 @@ rdkafka = { version = "0.37", default-features = false, features = ["tokio", "li
 tonic = "0.14"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio-stream = { version = "0.1", features = ["sync"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Protobuf

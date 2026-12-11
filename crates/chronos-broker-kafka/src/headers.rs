@@ -3,7 +3,8 @@
 use chronos_core::broker::DeadLetterRecord;
 use chronos_proto::cloudevents::v1::CloudEvent;
 use chronos_proto::cloudevents::{
-    ATTR_CAUSATION_ID, ATTR_CORRELATION_ID, ATTR_SUBJECT, ATTR_TRACEPARENT, attr_str,
+    ATTR_CAUSATION_ID, ATTR_CORRELATION_ID, ATTR_PARTITION_KEY, ATTR_SUBJECT, ATTR_TRACEPARENT,
+    attr_str,
 };
 use rdkafka::message::{Header, OwnedHeaders};
 
@@ -26,6 +27,9 @@ pub fn build_cloudevent_headers(event: &CloudEvent) -> Vec<(String, String)> {
 
     if let Some(subject) = attr_str(event, ATTR_SUBJECT) {
         headers.push(("ce_subject".to_owned(), subject.to_owned()));
+    }
+    if let Some(partition_key) = attr_str(event, ATTR_PARTITION_KEY) {
+        headers.push(("ce_partitionkey".to_owned(), partition_key.to_owned()));
     }
     if let Some(correlation_id) = attr_str(event, ATTR_CORRELATION_ID) {
         headers.push(("ce_correlationid".to_owned(), correlation_id.to_owned()));
@@ -101,6 +105,7 @@ mod tests {
             causation_id: "cmd-7".to_owned(),
             traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_owned(),
             headers: HashMap::new(),
+            idempotency_key: String::new(),
         };
         let ce = CloudEventBuilder::new(
             "evt-1",
@@ -108,6 +113,7 @@ mod tests {
             "ecommerce.integration.v1.OrderCompleted",
         )
         .subject("ord-42")
+        .partition_key("cust-alice")
         .metadata(&meta)
         .proto_payload(vec![1, 2, 3])
         .build();
@@ -130,6 +136,7 @@ mod tests {
             Some(&"ecommerce.integration.v1.OrderCompleted")
         );
         assert_eq!(map.get("ce_subject"), Some(&"ord-42"));
+        assert_eq!(map.get("ce_partitionkey"), Some(&"cust-alice"));
         assert_eq!(map.get("ce_correlationid"), Some(&"corr-99"));
         assert_eq!(map.get("ce_causationid"), Some(&"cmd-7"));
         assert_eq!(

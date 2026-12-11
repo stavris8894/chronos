@@ -221,6 +221,15 @@ pub struct ConsumerProcessor<H, I, P> {
     retry_policy: RetryPolicy,
 }
 
+impl<H, I, P> std::fmt::Debug for ConsumerProcessor<H, I, P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsumerProcessor")
+            .field("consumer_group", &self.consumer_group)
+            .field("retry_policy", &self.retry_policy)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<H, I, P> ConsumerProcessor<H, I, P>
 where
     H: MessageHandler,
@@ -374,6 +383,14 @@ pub struct OutboxRelay<S, P> {
     store: Arc<S>,
     publisher: Arc<P>,
     config: OutboxRelayConfig,
+}
+
+impl<S, P> std::fmt::Debug for OutboxRelay<S, P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutboxRelay")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S, P> OutboxRelay<S, P>

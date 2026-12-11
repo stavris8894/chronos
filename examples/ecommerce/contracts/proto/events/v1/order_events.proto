@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package ecommerce.events.v1;
+
+// Public Kafka integration event wrapped in CNCF CloudEvents v1.0 and published
+// on topic `ecommerce.orders.v1` by `order-svc`.
+message OrderLifecycleIntegrationEvent {
+  string order_id = 1;
+  string customer_id = 2;
+  string status = 3;
+  uint64 total_cents = 4;
+  string detail = 5;
+}

@@ -74,6 +74,10 @@ pub mod cloudevents {
     pub const ATTR_CAUSATION_ID: &str = "causationid";
     /// Official `CloudEvents` Distributed Tracing extension attribute (`traceparent`).
     pub const ATTR_TRACEPARENT: &str = "traceparent";
+    /// Official `CloudEvents` Partitioning extension attribute (`partitionkey`).
+    pub const ATTR_PARTITION_KEY: &str = "partitionkey";
+    /// Extension attribute carrying Chronos write-side `idempotency_key`.
+    pub const ATTR_IDEMPOTENCY_KEY: &str = "idempotencykey";
 
     /// Ergonomic builder for constructing CNCF `CloudEvents` v1.0 Protobuf envelopes.
     #[derive(Debug, Clone)]
@@ -108,6 +112,19 @@ pub mod cloudevents {
             let value = subject.into();
             if !value.is_empty() {
                 self.insert_string(ATTR_SUBJECT, value);
+            }
+            self
+        }
+
+        /// Sets the optional CNCF `CloudEvents` Partitioning extension attribute
+        /// (`partitionkey`) specifying the message's ordering key.
+        ///
+        /// Omitted when empty (signaling unordered / load-balanced delivery).
+        #[must_use]
+        pub fn partition_key(mut self, key: impl Into<String>) -> Self {
+            let value = key.into();
+            if !value.is_empty() {
+                self.insert_string(ATTR_PARTITION_KEY, value);
             }
             self
         }
@@ -154,6 +171,9 @@ pub mod cloudevents {
             }
             if !meta.traceparent.is_empty() {
                 self.insert_string(ATTR_TRACEPARENT, meta.traceparent.clone());
+            }
+            if !meta.idempotency_key.is_empty() {
+                self.insert_string(ATTR_IDEMPOTENCY_KEY, meta.idempotency_key.clone());
             }
             for (key, value) in &meta.headers {
                 let normalized = normalize_extension_key(key);
@@ -329,6 +349,7 @@ mod tests {
             causation_id: "cmd-7".to_owned(),
             traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_owned(),
             headers,
+            idempotency_key: "idem-42".to_owned(),
         };
 
         let payload = SampleIntegrationEvent {

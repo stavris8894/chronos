@@ -37,6 +37,16 @@ pub struct SagaDefinition<Ctx> {
     steps: Vec<Arc<dyn SagaStep<Ctx>>>,
 }
 
+impl<Ctx: Send + Sync> std::fmt::Debug for SagaDefinition<Ctx> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let step_names: Vec<&str> = self.steps.iter().map(|s| s.name()).collect();
+        f.debug_struct("SagaDefinition")
+            .field("saga_type", &self.saga_type)
+            .field("steps", &step_names)
+            .finish()
+    }
+}
+
 impl<Ctx> SagaDefinition<Ctx>
 where
     Ctx: Message + Default + Clone + Send + Sync + 'static,

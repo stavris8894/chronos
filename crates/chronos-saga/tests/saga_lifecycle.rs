@@ -423,6 +423,106 @@ async fn saga_resume_recovers_after_crash_without_re_executing_completed_steps()
     assert_eq!(idempotent, outcome);
 }
 
+struct KeyCaptureStep {
+    name: &'static str,
+    fail: bool,
+    seen_keys: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl SagaStep<CheckoutContext> for KeyCaptureStep {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    async fn execute(&self, _ctx: &mut CheckoutContext, metadata: &Metadata) -> Result<(), String> {
+        self.seen_keys.lock().await.push(format!(
+            "exec:{}={}",
+            self.name,
+            metadata.idempotency_key.as_deref().unwrap_or("")
+        ));
+        if self.fail {
+            return Err("boom".to_owned());
+        }
+        Ok(())
+    }
+
+    async fn compensate(
+        &self,
+        _ctx: &mut CheckoutContext,
+        metadata: &Metadata,
+    ) -> Result<(), String> {
+        self.seen_keys.lock().await.push(format!(
+            "comp:{}={}",
+            self.name,
+            metadata.idempotency_key.as_deref().unwrap_or("")
+        ));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn saga_derives_deterministic_step_idempotency_keys_and_execute_or_resume_is_idempotent() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let runner = SagaRunner::new(Arc::clone(&store));
+    let seen_keys = Arc::new(Mutex::new(Vec::new()));
+
+    let saga = SagaDefinition::<CheckoutContext>::new("checkout")
+        .step(KeyCaptureStep {
+            name: "reserve_inventory",
+            fail: false,
+            seen_keys: Arc::clone(&seen_keys),
+        })
+        .step(KeyCaptureStep {
+            name: "charge_payment",
+            fail: true,
+            seen_keys: Arc::clone(&seen_keys),
+        });
+
+    // Even when the caller passes an outer idempotency_key on Metadata, internal Saga
+    // journal events still append cleanly and each step receives its deterministic key.
+    let meta = Metadata::with_correlation_id("corr-saga-idem").idempotency_key("caller-req-1");
+    let first = runner
+        .execute_or_resume(
+            &saga,
+            "saga-idem-1",
+            CheckoutContext {
+                order_id: "ord-idem".into(),
+                ..CheckoutContext::default()
+            },
+            meta.clone(),
+        )
+        .await
+        .expect("first execute_or_resume");
+    assert!(matches!(first, SagaOutcome::Compensated { .. }));
+
+    assert_eq!(
+        *seen_keys.lock().await,
+        vec![
+            "exec:reserve_inventory=saga:saga-idem-1:step:reserve_inventory",
+            "exec:charge_payment=saga:saga-idem-1:step:charge_payment",
+            "comp:reserve_inventory=saga:saga-idem-1:comp:reserve_inventory",
+        ]
+    );
+
+    // Calling execute_or_resume a second time returns the exact persisted outcome
+    // WITHOUT re-executing any forward or compensation step!
+    let retry = runner
+        .execute_or_resume(
+            &saga,
+            "saga-idem-1",
+            CheckoutContext {
+                order_id: "ord-idem".into(),
+                ..CheckoutContext::default()
+            },
+            meta,
+        )
+        .await
+        .expect("second execute_or_resume");
+    assert_eq!(retry, first);
+    assert_eq!(seen_keys.lock().await.len(), 3);
+}
+
 #[tokio::test]
 #[ignore = "requires running PostgreSQL (`docker compose up -d postgres`)"]
 async fn saga_persists_and_rolls_back_in_live_postgresql() {

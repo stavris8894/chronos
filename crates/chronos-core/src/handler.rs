@@ -9,7 +9,7 @@ use tracing::{debug, info};
 
 use crate::aggregate::Aggregate;
 use crate::error::ChronosError;
-use crate::event::{DomainEvent, IntegrationEvent, Metadata};
+use crate::event::{DomainEvent, IntegrationEvent, Metadata, OrderingKey};
 use crate::projection::CheckpointStore;
 use crate::store::{
     AppendResult, CompactionResult, EventStore, ExpectedVersion, NewEvent, NewOutboxMessage,
@@ -51,7 +51,19 @@ pub struct CommandHandler<A, S, C> {
     checkpoints: Arc<C>,
     policy: CompactionPolicy,
     event_source: String,
+    default_ordering: OrderingKey,
     _marker: PhantomData<fn() -> A>,
+}
+
+impl<A: Aggregate, S, C> std::fmt::Debug for CommandHandler<A, S, C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandHandler")
+            .field("aggregate_type", &A::AGGREGATE_TYPE)
+            .field("policy", &self.policy)
+            .field("event_source", &self.event_source)
+            .field("default_ordering", &self.default_ordering)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<A, S, C> CommandHandler<A, S, C>
@@ -61,7 +73,8 @@ where
     C: CheckpointStore,
 {
     /// Creates a new command handler for aggregate `A` with default `CloudEvents`
-    /// `source` set to `"/chronos/<AGGREGATE_TYPE>"`.
+    /// `source` set to `"/chronos/<AGGREGATE_TYPE>"` and default external message
+    /// ordering set to [`OrderingKey::AggregateId`].
     #[must_use]
     pub fn new(store: Arc<S>, checkpoints: Arc<C>, policy: CompactionPolicy) -> Self {
         Self {
@@ -69,6 +82,7 @@ where
             checkpoints,
             policy,
             event_source: format!("/chronos/{}", A::AGGREGATE_TYPE),
+            default_ordering: OrderingKey::AggregateId,
             _marker: PhantomData,
         }
     }
@@ -78,6 +92,18 @@ where
     #[must_use]
     pub fn with_event_source(mut self, source: impl Into<String>) -> Self {
         self.event_source = source.into();
+        self
+    }
+
+    /// Configures the default broker [`OrderingKey`] for external integration events
+    /// emitted by this service whenever neither `CommandOutcome::with_ordering` nor
+    /// [`IntegrationEvent::ordering_key`] specifies one.
+    ///
+    /// Pass [`OrderingKey::Unordered`] if this service does not require strict Kafka
+    /// partition ordering and prefers even load distribution across all partitions.
+    #[must_use]
+    pub fn with_default_ordering(mut self, ordering: OrderingKey) -> Self {
+        self.default_ordering = ordering;
         self
     }
 
@@ -115,17 +141,43 @@ where
 
     /// Executes `command` against `aggregate_id`:
     ///
-    /// 1. Loads current state (snapshot/compacted message + replay).
-    /// 2. Runs domain validation (`aggregate.handle(command)`).
-    /// 3. Encodes internal events and external outbox events as Protobuf.
-    /// 4. Atomically persists both with optimistic concurrency control.
-    /// 5. Applies the configured [`CompactionPolicy`].
+    /// 1. If `metadata.idempotency_key` is set and already committed for this aggregate,
+    ///    short-circuits safely and returns the original [`AppendResult`] (`deduplicated = true`)
+    ///    with the current aggregate state (preventing false domain errors on retry).
+    /// 2. Loads current state (snapshot/compacted message + replay).
+    /// 3. Runs domain validation (`aggregate.handle(command)`).
+    /// 4. Encodes internal events and external outbox events as Protobuf.
+    /// 5. Atomically persists both with optimistic concurrency control & idempotency guard.
+    /// 6. Applies the configured [`CompactionPolicy`] (skipped on deduplicated retries).
     pub async fn execute(
         &self,
         aggregate_id: &str,
         command: A::Command,
         metadata: Metadata,
     ) -> Result<ExecutionResult<A>, ChronosError> {
+        if let Some(key) = metadata
+            .idempotency_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            && let Some(previous) = self
+                .store
+                .find_idempotency_record(A::AGGREGATE_TYPE, aggregate_id, key)
+                .await?
+        {
+            debug!(
+                aggregate_type = A::AGGREGATE_TYPE,
+                aggregate_id,
+                idempotency_key = key,
+                "command deduplicated via write-side idempotency key"
+            );
+            let (aggregate, _) = self.load(aggregate_id).await?;
+            return Ok(ExecutionResult {
+                aggregate,
+                append: previous,
+                compacted: None,
+            });
+        }
+
         let (mut aggregate, current_version) = self.load(aggregate_id).await?;
 
         let outcome = aggregate
@@ -152,15 +204,24 @@ where
         let new_outbox: Vec<NewOutboxMessage> = outcome
             .external_events
             .iter()
-            .map(|event| NewOutboxMessage {
-                topic: event.topic().to_owned(),
-                partition_key: aggregate_id.to_owned(),
-                source: self.event_source.clone(),
-                event_type: event.event_type().to_owned(),
-                subject: Some(aggregate_id.to_owned()),
-                data_schema: event.data_schema().map(str::to_owned),
-                payload: encode_proto(event),
-                metadata: metadata.clone(),
+            .map(|event| {
+                let ordering = outcome
+                    .ordering_override
+                    .clone()
+                    .or_else(|| event.ordering_key())
+                    .unwrap_or_else(|| self.default_ordering.clone());
+                let partition_key = ordering.resolve(aggregate_id).unwrap_or_default();
+
+                NewOutboxMessage {
+                    topic: event.topic().to_owned(),
+                    partition_key,
+                    source: self.event_source.clone(),
+                    event_type: event.event_type().to_owned(),
+                    subject: Some(aggregate_id.to_owned()),
+                    data_schema: event.data_schema().map(str::to_owned),
+                    payload: encode_proto(event),
+                    metadata: metadata.clone(),
+                }
             })
             .collect();
 
@@ -174,6 +235,18 @@ where
                 new_outbox,
             )
             .await?;
+
+        if append.deduplicated {
+            // Concurrent duplicate request raced past the upfront check and was
+            // deduplicated inside the atomic store transaction. Reload authoritative
+            // state without re-applying local events or re-running compaction.
+            let (committed, _) = self.load(aggregate_id).await?;
+            return Ok(ExecutionResult {
+                aggregate: committed,
+                append,
+                compacted: None,
+            });
+        }
 
         for event in &outcome.internal_events {
             aggregate.apply(event);

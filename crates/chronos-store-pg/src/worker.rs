@@ -52,6 +52,15 @@ pub struct PgProjectionWorker<C> {
     config: PgProjectionWorkerConfig,
 }
 
+impl<C> std::fmt::Debug for PgProjectionWorker<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgProjectionWorker")
+            .field("config", &self.config)
+            .field("runner", &self.runner)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<C> PgProjectionWorker<C>
 where
     C: CheckpointStore + 'static,

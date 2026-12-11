@@ -2,7 +2,7 @@
 
 use prost::Message;
 
-use crate::event::{DomainEvent, IntegrationEvent};
+use crate::event::{DomainEvent, IntegrationEvent, OrderingKey};
 
 /// The output of executing a command against an [`Aggregate`].
 ///
@@ -15,6 +15,11 @@ pub struct CommandOutcome<A: Aggregate> {
     pub internal_events: Vec<A::Event>,
     /// External integration events to enqueue in the transactional outbox.
     pub external_events: Vec<A::ExternalEvent>,
+    /// Optional per-command ordering override applied to [`Self::external_events`].
+    ///
+    /// When `None`, each event's [`IntegrationEvent::ordering_key`] is consulted,
+    /// falling back to the [`crate::handler::CommandHandler`]'s default ordering.
+    pub ordering_override: Option<OrderingKey>,
 }
 
 impl<A: Aggregate> CommandOutcome<A> {
@@ -24,6 +29,7 @@ impl<A: Aggregate> CommandOutcome<A> {
         Self {
             internal_events: events,
             external_events: Vec::new(),
+            ordering_override: None,
         }
     }
 
@@ -31,6 +37,22 @@ impl<A: Aggregate> CommandOutcome<A> {
     #[must_use]
     pub fn with_external(mut self, events: Vec<A::ExternalEvent>) -> Self {
         self.external_events = events;
+        self
+    }
+
+    /// Explicitly sets the broker [`OrderingKey`] for external events emitted by this
+    /// command (highest precedence over [`IntegrationEvent::ordering_key`] and handler defaults).
+    #[must_use]
+    pub fn with_ordering(mut self, ordering: OrderingKey) -> Self {
+        self.ordering_override = Some(ordering);
+        self
+    }
+
+    /// Marks external events emitted by this command as [`OrderingKey::Unordered`]
+    /// (published with a `NULL` partition key in Kafka for maximum parallelism).
+    #[must_use]
+    pub fn unordered(mut self) -> Self {
+        self.ordering_override = Some(OrderingKey::Unordered);
         self
     }
 }

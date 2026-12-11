@@ -50,9 +50,13 @@ One schema toolchain (`prost` + `tonic`) powers:
 - **External Messaging**: Integration events wrapped in CNCF **CloudEvents v1.0** (`io.cloudevents.v1.CloudEvent` inside `OutboxEnvelope` with `topic`, `partition_key`, `source`, `type`, `subject`, `time`, `traceparent`, `correlationid`, `causationid`, and `proto_data`) and published to Kafka.
 - **Service-to-Service RPC**: Synchronous commands and queries over `tonic` gRPC.
 
-### 2.2 Internal Domain Events vs. External Integration Events
+### 2.2 Internal Domain Events vs. External Integration Events & Message Ordering
 - **Internal (`DomainEvent`)**: Fine-grained state transitions private to one microservice. They drive aggregate replay and automatic projections.
 - **External (`IntegrationEvent`)**: Explicit, versioned contracts for other microservices. Written into the **Transactional Outbox** in the **same database transaction** as internal events—eliminating the dual-write problem between DB and Kafka.
+- **Configurable Ordering (`OrderingKey`)**: Each service decides whether an external event needs strict FIFO ordering and *which ID* defines the ordering boundary (precedence: `CommandOutcome::with_ordering` / `.unordered()` > `IntegrationEvent::ordering_key` > `CommandHandler::with_default_ordering`):
+  - `OrderingKey::Unordered` — publishes with a `NULL` Kafka key (no `partitionkey` attribute) so messages distribute evenly across all partitions for maximum throughput.
+  - `OrderingKey::AggregateId` (default) — guarantees strict FIFO ordering per emitting aggregate instance.
+  - `OrderingKey::Custom(id)` — guarantees strict FIFO ordering by any service-chosen domain ID (e.g., `customer_id` or `tenant_id`), mirrored onto the CNCF `CloudEvents` `partitionkey` extension (`ce_partitionkey` Kafka header).
 
 ### 2.3 Event Replay, Snapshots & Safe Terminal Compaction
 Loading an aggregate replays events from the latest snapshot or compacted checkpoint forward. Chronos supports two optimization strategies:
@@ -69,9 +73,12 @@ Projections implement one trait (`Projection`) and run in either mode without ch
   - **In-Memory Projections**: Materialize views into `InMemoryReadStore` and warm up automatically from the Write DB on startup.
   - **On-Demand Replay**: Load any aggregate directly by ID via `CommandHandler::load()` (reads 1 compacted/snapshot message + any trailing events).
 
-### 2.5 Optimistic Concurrency & Idempotency
-- **Write Side**: Every `EventStore::append()` enforces `ExpectedVersion` (`NoStream`, `Exact(v)`, or `Any`). Concurrent writers on the same aggregate fail fast with `ChronosError::ConcurrencyConflict`.
-- **Consumer Side (Phase 3)**: Kafka consumers track processed `message_id`s in an **Inbox** table for idempotent at-least-once processing, with retries and Dead Letter Queue (DLQ) routing.
+### 2.5 Optimistic Concurrency & End-to-End Idempotency
+Chronos enforces idempotency across all four architectural layers:
+- **Write Side (Command / Event Ingestion)**: Every `EventStore::append()` enforces `ExpectedVersion` (`NoStream`, `Exact(v)`, or `Any`) AND supports an optional `idempotency_key` (`Metadata::idempotency_key`, propagated over gRPC via `x-idempotency-key`). Checked and persisted atomically in `chronos_idempotency` (Protobuf `IdempotencyRecord`) inside the same ACID transaction as `chronos_events` + `chronos_outbox`, so sequential, concurrent, or post-compaction retries return the original `AppendResult` (`deduplicated = true`) without appending duplicate events or outbox rows.
+- **Consumer Side (Kafka → Service)**: Kafka consumers track processed `CloudEvents` `message_id`s in `chronos_inbox` (`InboxStore` / `PgInboxStore`) for idempotent at-least-once processing, with exponential backoff retries and Dead Letter Queue (DLQ) routing.
+- **Read Model Projections (Write DB → Read DB #2)**: In addition to `chronos_checkpoints`, `PgProtoReadStore` and `InMemoryReadStore` track per-row `last_global_sequence` watermarks (`apply_at` / `upsert_at` returning `ReadApplyOutcome::SkippedDuplicate`) so crash-recovery replays never double-count.
+- **Saga & Domain Layer**: `SagaRunner` automatically derives deterministic per-step idempotency keys (`saga:{saga_id}:step:{name}` and `saga:{saga_id}:comp:{name}`) and offers `execute_or_resume()` for idempotent workflow retries, while service aggregates keep domain transitions naturally safe.
 
 ### 2.6 Sagas & Distributed Tracing (Phase 4)
 - **Correlation Propagation**: `EventMetadata` carries `correlation_id`, `causation_id`, and W3C `traceparent` across gRPC interceptors, Write DB events, Outbox messages, and Kafka headers.
@@ -83,11 +90,13 @@ Projections implement one trait (`Projection`) and run in either mode without ch
 
 | Crate | Status | Responsibility |
 | :--- | :--- | :--- |
-| `chronos-proto` | Implemented | Shared `.proto` contracts (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`, plus CNCF `io.cloudevents.v1.CloudEvent`) & `prost` helpers |
+| `chronos-proto` | Implemented | Shared `.proto` contracts (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `IdempotencyRecord`, `EventMetadata`, plus CNCF `io.cloudevents.v1.CloudEvent`) & `prost` helpers |
 | `chronos-core` | Implemented | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`, `BrokerPublisher`, `InboxStore`, `MessageHandler`), `CommandHandler`, `ProjectionRunner`, `OutboxRelay`, `ConsumerProcessor`, and in-memory engine |
 | `chronos-store-pg` | Implemented | PostgreSQL Write DB (`PgEventStore`, `PgInboxStore`: canonical `schema/write.sql` + `init_schema`/`reset_schema`, ACID event+CloudEvents outbox append, snapshots, safe compaction, `pg_notify`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY` + polling fallback) |
 | `chronos-read-store` | Optional / Future | Additional Read DB #2 adapters (e.g., MongoDB / Redis) |
 | `chronos-broker-kafka` | Implemented | Kafka / Redpanda transport (`KafkaPublisher` & `KafkaConsumerWorker` via `rdkafka`) with CloudEvents v1.0 Protobuf + `ce_*` headers, manual offset commits, Inbox deduplication, exponential backoff retries & DLQ routing |
 | `chronos-grpc` | Implemented | `tonic` gRPC server/client interceptors, task-local `Metadata` & W3C `traceparent` propagation, and `ChronosError` -> `tonic::Status` conversions |
 | `chronos-saga` | Implemented | Event-sourced stateful Saga orchestrator (`SagaStep`, `SagaDefinition`, `SagaRunner`) with per-step timeouts, reverse-order compensations, and crash recovery (`resume`) |
-| `examples/ecommerce-saga` | Implemented | Runnable 3-microservice demo (`order-svc`, `inventory-svc`, `payment-svc`) over `tonic` gRPC + Kafka CloudEvents + 2-DB CQRS + Saga rollback, with `docker-compose.yml` (Postgres + Redpanda + Jaeger) |
+| `examples/ecommerce/contracts` | Implemented | Shared **public** wire contracts only (gRPC APIs + Kafka `CloudEvents` payloads); private domain events & snapshots stay inside each service |
+| `examples/ecommerce/services/*` | Implemented | 4 independent microservice crates & binaries (`inventory-svc`, `payment-svc`, `order-svc`, `notification-svc`) with clean `domain` / `grpc` / `projection` / `saga` boundaries |
+| `examples/ecommerce/flow-inspector` | Implemented | Local dev cluster composer, decoupled `TracingFlowLayer`, and interactive Flow Inspector Web UI (`--ui` / `--live`) |

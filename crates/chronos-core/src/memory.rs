@@ -12,15 +12,16 @@ use uuid::Uuid;
 
 use crate::broker::{BrokerPublisher, DeadLetterRecord, InboxStore};
 use crate::error::ChronosError;
-use crate::projection::CheckpointStore;
+use crate::projection::{CheckpointStore, ReadApplyOutcome};
 use crate::store::{
     AppendResult, CompactionResult, EventStore, ExpectedVersion, LoadedStream, NewEvent,
-    NewOutboxMessage,
+    NewOutboxMessage, extract_idempotency_key,
 };
 
 type StreamKey = (String, String);
+type IdempotencyKey = (String, String, String);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct StoreInner {
     /// Monotonically increasing global sequence number (1-based).
     global_sequence: u64,
@@ -34,11 +35,13 @@ struct StoreInner {
     snapshots: HashMap<StreamKey, SnapshotRecord>,
     /// Transactional outbox entries awaiting broker publication.
     outbox: Vec<(OutboxEnvelope, bool)>,
+    /// Write-side idempotency records keyed by `(aggregate_type, aggregate_id, idempotency_key)`.
+    idempotency: HashMap<IdempotencyKey, AppendResult>,
 }
 
 /// Thread-safe, in-memory [`EventStore`] supporting optimistic concurrency,
 /// Transactional Outbox, snapshots, and safe stream compaction.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct InMemoryEventStore {
     inner: RwLock<StoreInner>,
 }
@@ -103,7 +106,20 @@ impl EventStore for InMemoryEventStore {
         outbox: Vec<NewOutboxMessage>,
     ) -> Result<AppendResult, ChronosError> {
         let key = (aggregate_type.to_owned(), aggregate_id.to_owned());
+        let idempotency_key = extract_idempotency_key(&events, &outbox).map(str::to_owned);
         let mut guard = self.inner.write().await;
+
+        if let Some(ref idem_key) = idempotency_key
+            && let Some(existing) = guard.idempotency.get(&(
+                aggregate_type.to_owned(),
+                aggregate_id.to_owned(),
+                idem_key.clone(),
+            ))
+        {
+            let mut dedup = existing.clone();
+            dedup.deduplicated = true;
+            return Ok(dedup);
+        }
 
         let actual_version = guard.versions.get(&key).copied().unwrap_or(0);
         match expected_version {
@@ -175,11 +191,42 @@ impl EventStore for InMemoryEventStore {
             queued_outbox.push(envelope);
         }
 
-        Ok(AppendResult {
+        let result = AppendResult {
             new_version: next_version,
             recorded_events,
             queued_outbox,
-        })
+            deduplicated: false,
+        };
+
+        if let Some(idem_key) = idempotency_key {
+            guard.idempotency.insert(
+                (aggregate_type.to_owned(), aggregate_id.to_owned(), idem_key),
+                result.clone(),
+            );
+        }
+
+        Ok(result)
+    }
+
+    async fn find_idempotency_record(
+        &self,
+        aggregate_type: &str,
+        aggregate_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<AppendResult>, ChronosError> {
+        let guard = self.inner.read().await;
+        Ok(guard
+            .idempotency
+            .get(&(
+                aggregate_type.to_owned(),
+                aggregate_id.to_owned(),
+                idempotency_key.to_owned(),
+            ))
+            .map(|existing| {
+                let mut dedup = existing.clone();
+                dedup.deduplicated = true;
+                dedup
+            }))
     }
 
     async fn read_all_from(
@@ -325,7 +372,7 @@ impl EventStore for InMemoryEventStore {
 }
 
 /// Thread-safe in-memory [`CheckpointStore`].
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct InMemoryCheckpointStore {
     checkpoints: RwLock<HashMap<String, u64>>,
 }
@@ -371,8 +418,12 @@ impl CheckpointStore for InMemoryCheckpointStore {
 ///
 /// Projections can materialize read views directly into this store—no second
 /// database required—and warm up automatically on startup via [`crate::projection::ProjectionRunner`].
+///
+/// Tracks an optional per-key `last_global_sequence` watermark so [`Self::apply_at`]
+/// and [`Self::upsert_at`] skip duplicate event replays idempotently.
+#[derive(Debug)]
 pub struct InMemoryReadStore<K, V> {
-    data: RwLock<HashMap<K, V>>,
+    data: RwLock<HashMap<K, (V, u64)>>,
 }
 
 impl<K, V> Default for InMemoryReadStore<K, V> {
@@ -394,14 +445,31 @@ where
         Self::default()
     }
 
-    /// Inserts or replaces a projected view by key.
+    /// Inserts or replaces a projected view by key (unguarded overwrite).
     pub async fn upsert(&self, key: K, value: V) {
-        self.data.write().await.insert(key, value);
+        let mut guard = self.data.write().await;
+        let seq = guard.get(&key).map_or(0, |(_, s)| *s);
+        guard.insert(key, (value, seq));
+    }
+
+    /// Idempotently inserts or replaces a projected view only if `global_sequence`
+    /// is strictly greater than the row's stored `last_global_sequence`.
+    ///
+    /// Returns `true` if applied, or `false` if skipped as an already-applied replay.
+    pub async fn upsert_at(&self, key: K, global_sequence: u64, value: V) -> bool {
+        let mut guard = self.data.write().await;
+        if let Some((_, existing_seq)) = guard.get(&key)
+            && *existing_seq >= global_sequence
+        {
+            return false;
+        }
+        guard.insert(key, (value, global_sequence));
+        true
     }
 
     /// Fetches a cloned view by key.
     pub async fn get(&self, key: &K) -> Option<V> {
-        self.data.read().await.get(key).cloned()
+        self.data.read().await.get(key).map(|(v, _)| v.clone())
     }
 
     /// Mutates an existing view in-place if present, or inserts a default first.
@@ -410,18 +478,51 @@ where
         F: FnOnce(&mut V),
     {
         let mut guard = self.data.write().await;
-        let entry = guard.entry(key).or_insert_with(default_fn);
+        let (entry, _) = guard.entry(key).or_insert_with(|| (default_fn(), 0));
         f(entry);
+    }
+
+    /// Idempotently loads (or initializes via `default_fn`), mutates via `f`, and
+    /// advances the key's `last_global_sequence` **only if** `global_sequence` is
+    /// strictly greater than the key's previously applied watermark.
+    ///
+    /// Prevents double-counting (e.g. `total_orders += 1`) if a projection worker
+    /// crashes between updating the Read Model and advancing its checkpoint.
+    pub async fn apply_at<F>(
+        &self,
+        key: K,
+        global_sequence: u64,
+        default_fn: impl FnOnce() -> V,
+        f: F,
+    ) -> ReadApplyOutcome<V>
+    where
+        F: FnOnce(&mut V),
+    {
+        let mut guard = self.data.write().await;
+        if let Some((_, existing_seq)) = guard.get(&key)
+            && *existing_seq >= global_sequence
+        {
+            return ReadApplyOutcome::SkippedDuplicate;
+        }
+        let (entry, seq) = guard.entry(key).or_insert_with(|| (default_fn(), 0));
+        f(entry);
+        *seq = global_sequence;
+        ReadApplyOutcome::Applied(entry.clone())
     }
 
     /// Removes a view by key.
     pub async fn remove(&self, key: &K) -> Option<V> {
-        self.data.write().await.remove(key)
+        self.data.write().await.remove(key).map(|(v, _)| v)
     }
 
     /// Returns all currently materialized views.
     pub async fn list(&self) -> Vec<V> {
-        self.data.read().await.values().cloned().collect()
+        self.data
+            .read()
+            .await
+            .values()
+            .map(|(v, _)| v.clone())
+            .collect()
     }
 
     /// Clears all materialized views (used during projection rebuilds).
@@ -431,7 +532,7 @@ where
 }
 
 /// Thread-safe in-memory [`InboxStore`] for fast idempotency tests and Zero-Extra-DB mode.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct InMemoryInboxStore {
     processed: RwLock<HashSet<(String, String)>>,
 }
@@ -475,7 +576,7 @@ impl InboxStore for InMemoryInboxStore {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct BrokerInner {
     published: Vec<OutboxEnvelope>,
     dead_letters: Vec<DeadLetterRecord>,
@@ -484,7 +585,7 @@ struct BrokerInner {
 
 /// Thread-safe in-memory [`BrokerPublisher`] capturing published `OutboxEnvelope`s
 /// and `DeadLetterRecord`s for fast, deterministic Outbox Relay & DLQ tests.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct InMemoryBroker {
     inner: RwLock<BrokerInner>,
 }

@@ -1,0 +1,203 @@
+name: Release & Publish Library
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate & package without uploading to crates.io"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify Release Readiness
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract workspace version & validate tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(awk -F'"' '/^\[workspace\.package\]/,/^\[/ { if ($0 ~ /^version *=/) { print $2; exit } }' Cargo.toml)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            DRY_RUN="${{ inputs.dry_run }}"
+          else
+            DRY_RUN="false"
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "$TAG" != "v${VERSION}" ]]; then
+              echo "::error::Git tag '$TAG' does not match Cargo.toml workspace version 'v${VERSION}'."
+              exit 1
+            fi
+          fi
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "Preparing release v${VERSION} (dry_run=${DRY_RUN})"
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev pkg-config build-essential cmake zlib1g-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (strict pedantic, deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build Rustdoc (deny warnings)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+  publish-crates:
+    name: Publish Crates to crates.io
+    runs-on: ubuntu-latest
+    needs: verify
+    environment: crates-io
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev pkg-config build-essential cmake zlib1g-dev curl
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Publish library crates in topological dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          DRY_RUN: ${{ needs.verify.outputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Strict dependency order:
+          #   Tier 1: chronos-proto
+          #   Tier 2: chronos-core (depends on chronos-proto)
+          #   Tier 3: chronos-store-pg, chronos-broker-kafka, chronos-grpc
+          #   Tier 4: chronos-saga (dev-depends on chronos-store-pg)
+          CRATES=(
+            "chronos-proto"
+            "chronos-core"
+            "chronos-store-pg"
+            "chronos-broker-kafka"
+            "chronos-grpc"
+            "chronos-saga"
+          )
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "=== DRY RUN MODE ==="
+            cargo publish --dry-run --locked \
+              -p chronos-proto \
+              -p chronos-core \
+              -p chronos-store-pg \
+              -p chronos-broker-kafka \
+              -p chronos-grpc \
+              -p chronos-saga
+            exit 0
+          fi
+
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is not set."
+            exit 1
+          fi
+
+          is_published() {
+            local crate="$1"
+            local status
+            status=$(curl -s -o /dev/null -w "%{http_code}" \
+              -A "chronos-release-ci" \
+              "https://crates.io/api/v1/crates/${crate}/${VERSION}")
+            [[ "$status" == "200" ]]
+          }
+
+          wait_for_index() {
+            local crate="$1"
+            echo "Waiting for ${crate}@${VERSION} to propagate on crates.io..."
+            for attempt in $(seq 1 30); do
+              if is_published "$crate"; then
+                sleep 10
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::warning::Timed out polling crates.io API for ${crate}@${VERSION}; continuing."
+          }
+
+          for crate in "${CRATES[@]}"; do
+            if is_published "$crate"; then
+              echo "Skipping ${crate}@${VERSION} (already published on crates.io)."
+              continue
+            fi
+
+            echo "Publishing ${crate}@${VERSION}..."
+            cargo publish --locked -p "$crate"
+
+            # Wait for crates.io index propagation before publishing downstream tiers
+            if [[ "$crate" == "chronos-proto" || "$crate" == "chronos-core" || "$crate" == "chronos-store-pg" ]]; then
+              wait_for_index "$crate"
+            fi
+          done
+
+  github-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [verify, publish-crates]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.verify.outputs.dry_run == 'false'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create GitHub Release with generated notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" \
+            --title "Chronos v${VERSION}" \
+            --generate-notes \
+            --notes-start-tag "$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo '')" \
+            --notes "### Published Crates (v${VERSION})
+          - [\`chronos-proto\`](https://crates.io/crates/chronos-proto/${VERSION}) — [docs.rs](https://docs.rs/chronos-proto/${VERSION})
+          - [\`chronos-core\`](https://crates.io/crates/chronos-core/${VERSION}) — [docs.rs](https://docs.rs/chronos-core/${VERSION})
+          - [\`chronos-store-pg\`](https://crates.io/crates/chronos-store-pg/${VERSION}) — [docs.rs](https://docs.rs/chronos-store-pg/${VERSION})
+          - [\`chronos-broker-kafka\`](https://crates.io/crates/chronos-broker-kafka/${VERSION}) — [docs.rs](https://docs.rs/chronos-broker-kafka/${VERSION})
+          - [\`chronos-grpc\`](https://crates.io/crates/chronos-grpc/${VERSION}) — [docs.rs](https://docs.rs/chronos-grpc/${VERSION})
+          - [\`chronos-saga\`](https://crates.io/crates/chronos-saga/${VERSION}) — [docs.rs](https://docs.rs/chronos-saga/${VERSION})"

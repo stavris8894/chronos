@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package ecommerce.order.v1;
+
+// Public gRPC API exposed by `order-svc`.
+service OrderService {
+  rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse);
+  rpc GetOrder(GetOrderRequest) returns (OrderSummaryView);
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
+  rpc RebuildReadModel(RebuildReadModelRequest) returns (RebuildReadModelResponse);
+}
+
+message PlaceOrderRequest {
+  string order_id = 1;
+  string customer_id = 2;
+  string sku = 3;
+  uint32 quantity = 4;
+  uint64 total_cents = 5;
+}
+
+message PlaceOrderResponse {
+  string order_id = 1;
+  string status = 2;
+  string detail = 3;
+  uint64 write_db_event_count = 4;
+}
+
+message GetOrderRequest {
+  string order_id = 1;
+}
+
+message ListOrdersRequest {}
+
+message ListOrdersResponse {
+  repeated OrderSummaryView orders = 1;
+}
+
+message RebuildReadModelRequest {}
+
+message RebuildReadModelResponse {
+  uint64 replayed_events = 1;
+  uint64 duration_ms = 2;
+}
+
+// Public CQRS Read Model view returned by `OrderService/GetOrder`.
+message OrderSummaryView {
+  string order_id = 1;
+  string customer_id = 2;
+  string sku = 3;
+  uint32 quantity = 4;
+  uint64 total_cents = 5;
+  string status = 6;
+  string reservation_id = 7;
+  string payment_id = 8;
+  string cancel_reason = 9;
+}

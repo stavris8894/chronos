@@ -19,13 +19,13 @@ pub mod prelude {
         RetryPolicy,
     };
     pub use crate::error::ChronosError;
-    pub use crate::event::{DomainEvent, IntegrationEvent, Metadata, NoExternalEvent};
+    pub use crate::event::{DomainEvent, IntegrationEvent, Metadata, NoExternalEvent, OrderingKey};
     pub use crate::handler::{CommandHandler, CompactionPolicy, ExecutionResult};
     pub use crate::memory::{
         InMemoryBroker, InMemoryCheckpointStore, InMemoryEventStore, InMemoryInboxStore,
         InMemoryReadStore,
     };
-    pub use crate::projection::{CheckpointStore, Projection, ProjectionRunner};
+    pub use crate::projection::{CheckpointStore, Projection, ProjectionRunner, ReadApplyOutcome};
     pub use crate::store::{
         AppendResult, CompactionResult, EventStore, ExpectedVersion, LoadedStream, NewEvent,
         NewOutboxMessage,

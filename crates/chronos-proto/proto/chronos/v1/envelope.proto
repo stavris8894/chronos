@@ -15,6 +15,8 @@ message EventMetadata {
   string traceparent = 3;
   // Extensible application-level headers (e.g. tenant_id, actor_id).
   map<string, string> headers = 4;
+  // Optional client- or saga-supplied idempotency key for write-side deduplication.
+  string idempotency_key = 5;
 }
 
 // Stored representation of an internal domain event in the Write DB.
@@ -65,4 +67,12 @@ message OutboxEnvelope {
   string partition_key = 3;
   // Standard CNCF CloudEvents v1.0 envelope carrying the integration event payload & trace context.
   io.cloudevents.v1.CloudEvent event = 4;
+}
+
+// Persisted write-side idempotency record allowing retried commands to return
+// the original AppendResult atomically — even after stream compaction.
+message IdempotencyRecord {
+  uint64 new_version = 1;
+  repeated EventEnvelope recorded_events = 2;
+  repeated OutboxEnvelope queued_outbox = 3;
 }

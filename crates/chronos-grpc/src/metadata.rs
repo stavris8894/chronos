@@ -13,6 +13,8 @@ pub const HEADER_CORRELATION_ID: &str = "x-correlation-id";
 pub const HEADER_CAUSATION_ID: &str = "x-causation-id";
 /// Standard W3C Trace Context header (`traceparent`).
 pub const HEADER_TRACEPARENT: &str = "traceparent";
+/// Standard gRPC header carrying Chronos write-side `idempotency_key`.
+pub const HEADER_IDEMPOTENCY_KEY: &str = "x-idempotency-key";
 /// Prefix used to propagate custom application headers (`Metadata.headers`) over gRPC.
 pub const HEADER_CUSTOM_PREFIX: &str = "x-chronos-";
 
@@ -30,6 +32,11 @@ pub fn extract_metadata(headers: &MetadataMap) -> Metadata {
     }
     if let Some(val) = get_ascii_header(headers, HEADER_TRACEPARENT) {
         meta.traceparent = val;
+    }
+    if let Some(val) = get_ascii_header(headers, HEADER_IDEMPOTENCY_KEY)
+        && !val.is_empty()
+    {
+        meta.idempotency_key = Some(val);
     }
 
     for key_and_val in headers.iter() {
@@ -66,10 +73,48 @@ pub fn inject_metadata(meta: &Metadata, headers: &mut MetadataMap) -> Result<(),
     if !meta.traceparent.is_empty() {
         insert_ascii_header(headers, HEADER_TRACEPARENT, &meta.traceparent)?;
     }
+    if let Some(ref key) = meta.idempotency_key
+        && !key.is_empty()
+    {
+        insert_ascii_header(headers, HEADER_IDEMPOTENCY_KEY, key)?;
+    }
 
     for (key, value) in &meta.headers {
         let header_name = format!("{HEADER_CUSTOM_PREFIX}{}", normalize_grpc_header_key(key));
         if header_name.len() > HEADER_CUSTOM_PREFIX.len() {
+            insert_ascii_header(headers, &header_name, value)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Injects Chronos [`Metadata`] into outgoing `tonic` gRPC request headers without
+/// overwriting headers that the caller already explicitly attached to `headers`
+/// (e.g., a step-specific `x-idempotency-key`).
+pub fn inject_metadata_if_absent(
+    meta: &Metadata,
+    headers: &mut MetadataMap,
+) -> Result<(), ChronosError> {
+    if !meta.correlation_id.is_empty() && !headers.contains_key(HEADER_CORRELATION_ID) {
+        insert_ascii_header(headers, HEADER_CORRELATION_ID, &meta.correlation_id)?;
+    }
+    if !meta.causation_id.is_empty() && !headers.contains_key(HEADER_CAUSATION_ID) {
+        insert_ascii_header(headers, HEADER_CAUSATION_ID, &meta.causation_id)?;
+    }
+    if !meta.traceparent.is_empty() && !headers.contains_key(HEADER_TRACEPARENT) {
+        insert_ascii_header(headers, HEADER_TRACEPARENT, &meta.traceparent)?;
+    }
+    if let Some(ref key) = meta.idempotency_key
+        && !key.is_empty()
+        && !headers.contains_key(HEADER_IDEMPOTENCY_KEY)
+    {
+        insert_ascii_header(headers, HEADER_IDEMPOTENCY_KEY, key)?;
+    }
+
+    for (key, value) in &meta.headers {
+        let header_name = format!("{HEADER_CUSTOM_PREFIX}{}", normalize_grpc_header_key(key));
+        if header_name.len() > HEADER_CUSTOM_PREFIX.len() && !headers.contains_key(&header_name) {
             insert_ascii_header(headers, &header_name, value)?;
         }
     }

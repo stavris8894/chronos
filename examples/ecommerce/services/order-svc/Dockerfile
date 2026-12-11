@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1.7
+
+FROM rust:1.89-bookworm AS builder
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    protobuf-compiler \
+    libprotobuf-dev \
+    cmake \
+    pkg-config \
+    libssl-dev \
+    zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY examples ./examples
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release -p order-svc --bin order-svc && \
+    mkdir -p /app/out && \
+    cp /app/target/release/order-svc /app/out/order-svc
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libssl3 \
+    zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home chronos
+
+USER chronos
+WORKDIR /home/chronos
+COPY --from=builder /app/out/order-svc /usr/local/bin/order-svc
+
+ENV ORDER_ADDR=0.0.0.0:50053
+ENV RUST_LOG=info
+EXPOSE 50053
+
+ENTRYPOINT ["/usr/local/bin/order-svc"]

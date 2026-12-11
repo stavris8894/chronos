@@ -82,6 +82,16 @@ pub struct KafkaConsumerWorker<H, I, P> {
     error_backoff: Duration,
 }
 
+impl<H, I, P> std::fmt::Debug for KafkaConsumerWorker<H, I, P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KafkaConsumerWorker")
+            .field("topics", &self.topics)
+            .field("dlq_topic_suffix", &self.dlq_topic_suffix)
+            .field("error_backoff", &self.error_backoff)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<H, I, P> KafkaConsumerWorker<H, I, P>
 where
     H: MessageHandler,

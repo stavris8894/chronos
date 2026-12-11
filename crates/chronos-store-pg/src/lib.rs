@@ -45,6 +45,7 @@ mod tests {
             "chronos_snapshots",
             "chronos_outbox",
             "chronos_inbox",
+            "chronos_idempotency",
             "cloudevent",
             "idx_chronos_events_stream",
             "idx_chronos_outbox_unpublished",
@@ -55,7 +56,11 @@ mod tests {
             );
         }
 
-        for expected in ["chronos_checkpoints", "chronos_read_views"] {
+        for expected in [
+            "chronos_checkpoints",
+            "chronos_read_views",
+            "last_global_sequence",
+        ] {
             assert!(
                 READ_SCHEMA_SQL.contains(expected),
                 "read schema missing `{expected}`"

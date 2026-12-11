@@ -39,7 +39,9 @@
   - [x] Forward steps with per-step timeouts, reverse-order compensating rollback actions, and crash recovery (`SagaRunner::resume`)
 
 ## Phase 5 — Portfolio Showcase Demo & Polish (Completed)
-- [x] `examples/ecommerce-saga`: 3 real `tonic` gRPC microservices (`order-svc`, `inventory-svc`, `payment-svc`) with `.proto` codegen, CQRS (Dedicated PostgreSQL Read DB #2 + Zero-Extra-DB In-Memory mode), terminal compaction, CNCF CloudEvents Outbox Relay, and Saga rollback
+- [x] `examples/ecommerce`: Production multi-service workspace layout (`contracts/` for public gRPC + Kafka `CloudEvents` schemas, 4 independent service crates & binaries under `services/` — `inventory-svc`, `payment-svc`, `order-svc`, `notification-svc` — each with private `proto/internal.proto`, plus decoupled `flow-inspector/` Web UI via `TracingFlowLayer`)
+- [x] End-to-end Write-Side Command Idempotency (`chronos_idempotency`, `x-idempotency-key` in `chronos-grpc`, deterministic Saga step keys & `execute_or_resume` in `chronos-saga`, per-row `last_global_sequence` replay guard in `PgProtoReadStore` & `InMemoryReadStore`)
+- [x] Configurable External Message Ordering (`OrderingKey::Unordered`, `AggregateId`, `Custom(id)` with per-command/event/handler precedence, CNCF `CloudEvents` `partitionkey` extension, and `NULL` Kafka keys for unordered distribution)
 - [x] OpenTelemetry + Jaeger all-in-one (`jaeger:1.64.0`) added to `docker-compose.yml`
 - [x] GitHub Actions CI (`.github/workflows/ci.yml`: `cargo fmt --check`, `cargo clippy`, `cargo test`, plus live PostgreSQL service integration job)
 - [x] Criterion benchmarks & Mermaid architecture/sequence diagrams in `README.md`

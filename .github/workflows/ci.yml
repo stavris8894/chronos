@@ -6,21 +6,25 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check-and-test:
-    name: Format, Clippy & Unit Tests
+    name: Format, Clippy, Docs & Unit Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system build dependencies (protoc, build-essential, zlib)
+      - name: Install system build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler pkg-config build-essential zlib1g-dev
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev pkg-config build-essential cmake zlib1g-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -36,37 +40,28 @@ jobs:
       - name: Run Clippy (strict pedantic, deny warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Build Rustdoc (deny warnings)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
       - name: Run workspace unit & in-memory integration tests
         run: cargo test --workspace
 
+      - name: Verify crate packaging & standalone compilation
+        run: |
+          cargo package --locked \
+            -p chronos-proto \
+            -p chronos-core \
+            -p chronos-store-pg \
+            -p chronos-broker-kafka \
+            -p chronos-grpc \
+            -p chronos-saga
+
   live-integration:
-    name: Live PostgreSQL (2-DB) & Redpanda Integration Tests
+    name: Live PostgreSQL & Redpanda Integration Tests
     runs-on: ubuntu-latest
     needs: check-and-test
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: chronos
-          POSTGRES_PASSWORD: chronos_dev_password
-          POSTGRES_DB: chronos_write
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U chronos -d chronos_write"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redpanda:
-        image: docker.redpanda.com/redpandadata/redpanda:v24.3.10
-        ports:
-          - 19092:19092
-        options: >-
-          --entrypoint /usr/bin/rpk
-          --health-cmd "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -74,13 +69,10 @@ jobs:
       - name: Install system build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler pkg-config build-essential zlib1g-dev postgresql-client
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev pkg-config build-essential cmake zlib1g-dev
 
-      - name: Create Dedicated Read DB (#2)
-        env:
-          PGPASSWORD: chronos_dev_password
-        run: |
-          psql -h localhost -U chronos -d chronos_write -c "CREATE DATABASE chronos_read;"
+      - name: Start shared PostgreSQL & Redpanda infrastructure
+        run: docker compose up -d --wait postgres redpanda
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -88,7 +80,12 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run live PostgreSQL 2-DB CQRS & Saga tests
+      - name: Run live PostgreSQL, Saga & Kafka/Redpanda tests
         run: |
           cargo test -p chronos-store-pg -- --ignored
           cargo test -p chronos-saga -- --ignored
+          cargo test -p chronos-broker-kafka -- --ignored
+
+      - name: Tear down infrastructure
+        if: always()
+        run: docker compose down -v

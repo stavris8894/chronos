@@ -7,10 +7,12 @@ use chrono::{DateTime, Utc};
 use chronos_core::error::ChronosError;
 use chronos_core::store::{
     AppendResult, CompactionResult, EventStore, ExpectedVersion, LoadedStream, NewEvent,
-    NewOutboxMessage,
+    NewOutboxMessage, extract_idempotency_key,
 };
 use chronos_proto::cloudevents::v1::CloudEvent;
-use chronos_proto::v1::{EventEnvelope, EventMetadata, OutboxEnvelope, SnapshotRecord};
+use chronos_proto::v1::{
+    EventEnvelope, EventMetadata, IdempotencyRecord, OutboxEnvelope, SnapshotRecord,
+};
 use chronos_proto::{decode_proto, encode_proto};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tracing::{debug, info};
@@ -24,7 +26,7 @@ use crate::convert::{
 /// Canonical pre-1.0 Write-DB DDL embedded at compile time.
 pub const WRITE_SCHEMA_SQL: &str = include_str!("../schema/write.sql");
 
-const DROP_WRITE_SCHEMA_SQL: &str = "DROP TABLE IF EXISTS chronos_inbox, chronos_outbox, chronos_snapshots, chronos_events, chronos_streams CASCADE;";
+const DROP_WRITE_SCHEMA_SQL: &str = "DROP TABLE IF EXISTS chronos_idempotency, chronos_inbox, chronos_outbox, chronos_snapshots, chronos_events, chronos_streams CASCADE;";
 
 /// Default PostgreSQL `LISTEN/NOTIFY` channel notified whenever new events are committed.
 pub const DEFAULT_NOTIFY_CHANNEL: &str = "chronos_events";
@@ -224,15 +226,46 @@ impl EventStore for PgEventStore {
         events: Vec<NewEvent>,
         outbox: Vec<NewOutboxMessage>,
     ) -> Result<AppendResult, ChronosError> {
+        let idempotency_key = extract_idempotency_key(&events, &outbox).map(str::to_owned);
+
         let mut tx = self
             .pool
             .begin()
             .await
             .map_err(map_sqlx_err("begin append tx"))?;
 
-        let actual_version =
-            lock_and_check_stream_version(&mut tx, aggregate_type, aggregate_id, expected_version)
-                .await?;
+        let actual_version = lock_stream_for_append(
+            &mut tx,
+            aggregate_type,
+            aggregate_id,
+            expected_version,
+            idempotency_key.is_some(),
+        )
+        .await?;
+
+        if let Some(ref key) = idempotency_key
+            && let Some(previous) =
+                fetch_idempotency_in_tx(&mut tx, aggregate_type, aggregate_id, key).await?
+        {
+            tx.commit()
+                .await
+                .map_err(map_sqlx_err("commit deduplicated append tx"))?;
+            debug!(
+                aggregate_type,
+                aggregate_id,
+                idempotency_key = key,
+                version = previous.new_version,
+                "deduplicated append via chronos_idempotency"
+            );
+            return Ok(previous);
+        }
+
+        verify_expected_version(
+            aggregate_type,
+            aggregate_id,
+            expected_version,
+            actual_version,
+        )?;
 
         let (new_version, recorded_events) = insert_events_in_tx(
             &mut tx,
@@ -244,6 +277,19 @@ impl EventStore for PgEventStore {
         .await?;
 
         let queued_outbox = insert_outbox_in_tx(&mut tx, outbox).await?;
+
+        if let Some(ref key) = idempotency_key {
+            insert_idempotency_in_tx(
+                &mut tx,
+                aggregate_type,
+                aggregate_id,
+                key,
+                new_version,
+                &recorded_events,
+                &queued_outbox,
+            )
+            .await?;
+        }
 
         if let (Some(channel), Some(last_event)) = (
             self.config.notify_channel.as_deref(),
@@ -274,7 +320,34 @@ impl EventStore for PgEventStore {
             new_version,
             recorded_events,
             queued_outbox,
+            deduplicated: false,
         })
+    }
+
+    async fn find_idempotency_record(
+        &self,
+        aggregate_type: &str,
+        aggregate_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<AppendResult>, ChronosError> {
+        let payload_opt: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT payload
+             FROM chronos_idempotency
+             WHERE aggregate_type = $1
+               AND aggregate_id = $2
+               AND idempotency_key = $3",
+        )
+        .bind(aggregate_type)
+        .bind(aggregate_id)
+        .bind(idempotency_key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err("find idempotency record"))?;
+
+        payload_opt
+            .as_deref()
+            .map(decode_idempotency_record)
+            .transpose()
     }
 
     async fn read_all_from(
@@ -457,12 +530,13 @@ impl EventStore for PgEventStore {
 }
 
 /// Acquires a per-stream `FOR UPDATE` row lock on `chronos_streams`, lazily creating
-/// the row when allowed by `expected_version`, and verifies optimistic concurrency.
-async fn lock_and_check_stream_version(
+/// the row when allowed by `expected_version` (or when an idempotency key is being checked).
+async fn lock_stream_for_append(
     tx: &mut Transaction<'_, Postgres>,
     aggregate_type: &str,
     aggregate_id: &str,
     expected_version: ExpectedVersion,
+    has_idempotency_key: bool,
 ) -> Result<u64, ChronosError> {
     let existing: Option<i64> = sqlx::query_scalar(
         "SELECT current_version
@@ -479,8 +553,10 @@ async fn lock_and_check_stream_version(
     let actual_version = if let Some(v) = existing {
         from_pg_i64(v, "current_version")?
     } else {
-        // Avoid creating a phantom stream row if the caller expected version > 0.
-        if let ExpectedVersion::Exact(expected) = expected_version
+        // Avoid creating a phantom stream row if the caller expected version > 0
+        // and is not checking an idempotency key.
+        if !has_idempotency_key
+            && let ExpectedVersion::Exact(expected) = expected_version
             && expected > 0
         {
             return Err(ChronosError::ConcurrencyConflict {
@@ -521,27 +597,105 @@ async fn lock_and_check_stream_version(
         from_pg_i64(v, "current_version")?
     };
 
+    Ok(actual_version)
+}
+
+fn verify_expected_version(
+    aggregate_type: &str,
+    aggregate_id: &str,
+    expected_version: ExpectedVersion,
+    actual_version: u64,
+) -> Result<(), ChronosError> {
     match expected_version {
         ExpectedVersion::NoStream if actual_version != 0 => {
-            return Err(ChronosError::ConcurrencyConflict {
+            Err(ChronosError::ConcurrencyConflict {
                 aggregate_type: aggregate_type.to_owned(),
                 aggregate_id: aggregate_id.to_owned(),
                 expected: 0,
                 actual: actual_version,
-            });
+            })
         }
         ExpectedVersion::Exact(expected) if actual_version != expected => {
-            return Err(ChronosError::ConcurrencyConflict {
+            Err(ChronosError::ConcurrencyConflict {
                 aggregate_type: aggregate_type.to_owned(),
                 aggregate_id: aggregate_id.to_owned(),
                 expected,
                 actual: actual_version,
-            });
+            })
         }
-        ExpectedVersion::Any | ExpectedVersion::NoStream | ExpectedVersion::Exact(_) => {}
+        ExpectedVersion::Any | ExpectedVersion::NoStream | ExpectedVersion::Exact(_) => Ok(()),
     }
+}
 
-    Ok(actual_version)
+async fn fetch_idempotency_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    aggregate_type: &str,
+    aggregate_id: &str,
+    idempotency_key: &str,
+) -> Result<Option<AppendResult>, ChronosError> {
+    let payload_opt: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT payload
+         FROM chronos_idempotency
+         WHERE aggregate_type = $1
+           AND aggregate_id = $2
+           AND idempotency_key = $3",
+    )
+    .bind(aggregate_type)
+    .bind(aggregate_id)
+    .bind(idempotency_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_sqlx_err("select idempotency record in tx"))?;
+
+    payload_opt
+        .as_deref()
+        .map(decode_idempotency_record)
+        .transpose()
+}
+
+async fn insert_idempotency_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    aggregate_type: &str,
+    aggregate_id: &str,
+    idempotency_key: &str,
+    new_version: u64,
+    recorded_events: &[EventEnvelope],
+    queued_outbox: &[OutboxEnvelope],
+) -> Result<(), ChronosError> {
+    let record = IdempotencyRecord {
+        new_version,
+        recorded_events: recorded_events.to_vec(),
+        queued_outbox: queued_outbox.to_vec(),
+    };
+    let payload = encode_proto(&record).to_vec();
+    let version_i64 = to_pg_i64(new_version, "idempotency.new_version")?;
+
+    sqlx::query(
+        "INSERT INTO chronos_idempotency (
+             aggregate_type, aggregate_id, idempotency_key, new_version, payload
+         )
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(aggregate_type)
+    .bind(aggregate_id)
+    .bind(idempotency_key)
+    .bind(version_i64)
+    .bind(&payload)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_sqlx_err("insert idempotency record"))?;
+
+    Ok(())
+}
+
+fn decode_idempotency_record(bytes: &[u8]) -> Result<AppendResult, ChronosError> {
+    let record: IdempotencyRecord = decode_proto(bytes)?;
+    Ok(AppendResult {
+        new_version: record.new_version,
+        recorded_events: record.recorded_events,
+        queued_outbox: record.queued_outbox,
+        deduplicated: true,
+    })
 }
 
 async fn insert_events_in_tx(

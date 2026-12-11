@@ -15,6 +15,17 @@ use tracing::{debug, info};
 use crate::error::ChronosError;
 use crate::store::EventStore;
 
+/// Outcome of applying a projection update guarded by a per-row `last_global_sequence`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadApplyOutcome<V> {
+    /// The event's `global_sequence` was strictly newer than the row's watermark and
+    /// the view was updated.
+    Applied(V),
+    /// The row had already processed `>= global_sequence`; the duplicate replay was
+    /// skipped safely without re-mutating the view.
+    SkippedDuplicate,
+}
+
 /// Persists each projection's last processed `global_sequence` watermark.
 ///
 /// Tracking checkpoints enables:
@@ -67,6 +78,15 @@ pub struct ProjectionRunner<S, C> {
     store: Arc<S>,
     checkpoints: Arc<C>,
     projections: Vec<Arc<dyn Projection>>,
+}
+
+impl<S, C> std::fmt::Debug for ProjectionRunner<S, C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.projections.iter().map(|p| p.name()).collect();
+        f.debug_struct("ProjectionRunner")
+            .field("projections", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S, C> ProjectionRunner<S, C>

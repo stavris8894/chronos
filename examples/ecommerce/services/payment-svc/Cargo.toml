@@ -1,0 +1,27 @@
+[package]
+name = "payment-svc"
+description = "Event-sourced Payment microservice (tonic gRPC + natural compensation idempotency) built on Chronos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+chronos-core.workspace = true
+chronos-grpc.workspace = true
+chronos-store-pg.workspace = true
+ecommerce-contracts = { path = "../../contracts" }
+prost.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true

@@ -19,6 +19,54 @@ pub trait DomainEvent: Message + Default + Clone + Send + Sync + 'static {
     }
 }
 
+/// Controls message ordering guarantees when publishing external [`IntegrationEvent`]s
+/// to a partitioned broker such as Kafka / Redpanda.
+///
+/// Each microservice decides whether it needs strict ordering and *which ID* defines
+/// the ordering boundary:
+/// - [`OrderingKey::Unordered`] — Publishes with no partition key (`NULL` key in Kafka)
+///   so messages load-balance across all partitions for maximum throughput.
+/// - [`OrderingKey::AggregateId`] — Keyed by the emitting aggregate's ID (default):
+///   strict FIFO ordering per aggregate instance (e.g., all events for `ord-123`).
+/// - [`OrderingKey::Custom`] — Keyed by a service-chosen domain ID (e.g., `customer_id`,
+///   `tenant_id`, `account_id`): strict FIFO ordering across aggregates sharing that key.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum OrderingKey {
+    /// No ordering guarantee; broker distributes messages freely across all partitions.
+    Unordered,
+    /// Guarantee strict FIFO ordering per emitting aggregate instance (`aggregate_id`).
+    #[default]
+    AggregateId,
+    /// Guarantee strict FIFO ordering by a custom service-supplied ID (e.g., `customer_id`).
+    Custom(String),
+}
+
+impl OrderingKey {
+    /// Creates an [`OrderingKey::Custom`] from `key`, normalizing empty strings to
+    /// [`OrderingKey::Unordered`].
+    #[must_use]
+    pub fn custom(key: impl Into<String>) -> Self {
+        let key = key.into();
+        if key.is_empty() {
+            Self::Unordered
+        } else {
+            Self::Custom(key)
+        }
+    }
+
+    /// Resolves this ordering strategy into a broker partition key string.
+    ///
+    /// Returns `None` for [`OrderingKey::Unordered`] (causing Kafka to send a `NULL` key).
+    #[must_use]
+    pub fn resolve(&self, aggregate_id: &str) -> Option<String> {
+        match self {
+            Self::Unordered => None,
+            Self::AggregateId => (!aggregate_id.is_empty()).then(|| aggregate_id.to_owned()),
+            Self::Custom(key) => (!key.is_empty()).then(|| key.clone()),
+        }
+    }
+}
+
 /// Marker and contract for **external integration events** published to a message
 /// broker (such as Kafka) via the Transactional Outbox, wrapped in a CNCF
 /// **`CloudEvents` v1.0** Protobuf envelope.
@@ -35,6 +83,18 @@ pub trait IntegrationEvent: Message + Default + Clone + Send + Sync + 'static {
 
     /// Optional `CloudEvents` `dataschema` URI identifying this payload's schema.
     fn data_schema(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Optional message ordering guarantee for this integration event.
+    ///
+    /// - Return `None` (default) to inherit the [`crate::handler::CommandHandler`]'s
+    ///   default ordering strategy (which defaults to [`OrderingKey::AggregateId`]).
+    /// - Return `Some(OrderingKey::Custom(id))` to guarantee strict FIFO ordering by a
+    ///   service-chosen domain ID (e.g., `customer_id` or `tenant_id`).
+    /// - Return `Some(OrderingKey::Unordered)` when ordering is not needed and you want
+    ///   messages distributed across all partitions without a partition key.
+    fn ordering_key(&self) -> Option<OrderingKey> {
         None
     }
 }
@@ -63,6 +123,12 @@ pub struct Metadata {
     pub causation_id: String,
     /// W3C `traceparent` header for OpenTelemetry distributed tracing.
     pub traceparent: String,
+    /// Optional client- or saga-supplied idempotency key for write-side deduplication.
+    ///
+    /// When set, [`crate::store::EventStore::append`] and [`crate::handler::CommandHandler::execute`]
+    /// deduplicate retries atomically inside the Write DB transaction and return the
+    /// originally committed [`crate::store::AppendResult`] (`deduplicated = true`).
+    pub idempotency_key: Option<String>,
     /// Arbitrary application headers (e.g., `tenant_id`, `user_id`).
     pub headers: HashMap<String, String>,
 }
@@ -91,6 +157,23 @@ impl Metadata {
         self
     }
 
+    /// Attaches a write-side idempotency key (builder pattern).
+    ///
+    /// Empty keys are normalized to `None`.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        self.idempotency_key = (!key.is_empty()).then_some(key);
+        self
+    }
+
+    /// Clears any write-side idempotency key (builder pattern).
+    #[must_use]
+    pub fn without_idempotency_key(mut self) -> Self {
+        self.idempotency_key = None;
+        self
+    }
+
     /// Inserts a custom key-value header (builder pattern).
     #[must_use]
     pub fn header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
@@ -106,6 +189,7 @@ impl From<Metadata> for EventMetadata {
             causation_id: meta.causation_id,
             traceparent: meta.traceparent,
             headers: meta.headers,
+            idempotency_key: meta.idempotency_key.unwrap_or_default(),
         }
     }
 }
@@ -116,6 +200,7 @@ impl From<EventMetadata> for Metadata {
             correlation_id: proto.correlation_id,
             causation_id: proto.causation_id,
             traceparent: proto.traceparent,
+            idempotency_key: (!proto.idempotency_key.is_empty()).then_some(proto.idempotency_key),
             headers: proto.headers,
         }
     }

@@ -890,3 +890,334 @@ async fn outbox_pagination_and_partial_mark_published() {
     assert_eq!(remaining[0].partition_key, "ord-o2");
     assert_eq!(remaining[1].partition_key, "ord-o3");
 }
+
+#[tokio::test]
+async fn write_side_idempotency_deduplicates_retries_and_preserves_outbox() {
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+    let handler: CommandHandler<Order, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    );
+
+    let create_meta = Metadata::with_correlation_id("corr-idem-1").idempotency_key("req-create-1");
+    let first = handler
+        .execute(
+            "ord-idem-1",
+            OrderCommand::Create {
+                customer_id: "cust-1".into(),
+            },
+            create_meta.clone(),
+        )
+        .await
+        .expect("initial create");
+    assert!(!first.append.deduplicated);
+    assert_eq!(first.append.new_version, 1);
+
+    // Retrying Create with the same idempotency key succeeds idempotently instead of
+    // throwing DomainError("order already exists") or appending a duplicate event.
+    let retry = handler
+        .execute(
+            "ord-idem-1",
+            OrderCommand::Create {
+                customer_id: "cust-1".into(),
+            },
+            create_meta,
+        )
+        .await
+        .expect("retried create deduplicated");
+    assert!(retry.append.deduplicated);
+    assert_eq!(retry.append.new_version, 1);
+    assert_eq!(
+        retry.append.recorded_events[0].event_id,
+        first.append.recorded_events[0].event_id
+    );
+    assert_eq!(store.stream_event_count("order", "ord-idem-1").await, 1);
+
+    // Completing with an idempotency key also deduplicates external outbox CloudEvents.
+    let complete_meta =
+        Metadata::with_correlation_id("corr-idem-1").idempotency_key("req-complete-1");
+    let c1 = handler
+        .execute(
+            "ord-idem-1",
+            OrderCommand::Complete {
+                order_id: "ord-idem-1".into(),
+                receipt_id: "rcpt-1".into(),
+            },
+            complete_meta.clone(),
+        )
+        .await
+        .expect("first complete");
+    assert!(!c1.append.deduplicated);
+
+    // Even after compacting the stream to 1 message, retrying Complete still returns the
+    // original AppendResult with zero new outbox messages!
+    handler.compact("ord-idem-1", true).await.expect("compact");
+
+    let c2 = handler
+        .execute(
+            "ord-idem-1",
+            OrderCommand::Complete {
+                order_id: "ord-idem-1".into(),
+                receipt_id: "rcpt-1".into(),
+            },
+            complete_meta,
+        )
+        .await
+        .expect("retried complete after compaction");
+    assert!(c2.append.deduplicated);
+    assert_eq!(c2.append.new_version, c1.append.new_version);
+    assert_eq!(
+        c2.append.queued_outbox[0].message_id,
+        c1.append.queued_outbox[0].message_id
+    );
+    assert_eq!(store.pending_outbox(10).await.expect("outbox").len(), 1);
+}
+
+#[tokio::test]
+async fn read_store_apply_at_skips_duplicate_global_sequence_replays() {
+    let read_store = InMemoryReadStore::<String, OrderSummaryView>::new();
+
+    // Sequence 10: increment item_count by 1.
+    let r1 = read_store
+        .apply_at("ord-1".to_owned(), 10, OrderSummaryView::default, |view| {
+            view.item_count += 1;
+        })
+        .await;
+    assert!(matches!(r1, ReadApplyOutcome::Applied(ref v) if v.item_count == 1));
+
+    // Replaying sequence 10 (or an older sequence 9) MUST be skipped — no double-counting!
+    let r_dup = read_store
+        .apply_at("ord-1".to_owned(), 10, OrderSummaryView::default, |view| {
+            view.item_count += 1;
+        })
+        .await;
+    assert_eq!(r_dup, ReadApplyOutcome::SkippedDuplicate);
+
+    let r_old = read_store
+        .apply_at("ord-1".to_owned(), 9, OrderSummaryView::default, |view| {
+            view.item_count += 1;
+        })
+        .await;
+    assert_eq!(r_old, ReadApplyOutcome::SkippedDuplicate);
+
+    // Sequence 11 advances normally.
+    let r2 = read_store
+        .apply_at("ord-1".to_owned(), 11, OrderSummaryView::default, |view| {
+            view.item_count += 1;
+        })
+        .await;
+    assert!(matches!(r2, ReadApplyOutcome::Applied(ref v) if v.item_count == 2));
+
+    // upsert_at also guards against stale compacted state overwrites.
+    assert!(
+        !read_store
+            .upsert_at("ord-1".to_owned(), 11, OrderSummaryView::default())
+            .await
+    );
+    assert!(
+        read_store
+            .upsert_at("ord-1".to_owned(), 12, OrderSummaryView::default())
+            .await
+    );
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct CustomOrderedEvent {
+    #[prost(string, tag = "1")]
+    customer_id: String,
+    #[prost(bool, tag = "2")]
+    use_event_key: bool,
+}
+
+impl IntegrationEvent for CustomOrderedEvent {
+    fn topic(&self) -> &'static str {
+        "custom.orders.v1"
+    }
+
+    fn event_type(&self) -> &'static str {
+        "test.v1.CustomOrderedEvent"
+    }
+
+    fn ordering_key(&self) -> Option<OrderingKey> {
+        self.use_event_key
+            .then(|| OrderingKey::custom(&self.customer_id))
+    }
+}
+
+#[derive(Default)]
+struct OrderingTestAggregate;
+
+enum OrderingTestCmd {
+    Emit {
+        customer_id: String,
+        use_event_key: bool,
+        override_ordering: Option<OrderingKey>,
+    },
+}
+
+impl Aggregate for OrderingTestAggregate {
+    type Command = OrderingTestCmd;
+    type Event = OrderInternalEvent;
+    type ExternalEvent = CustomOrderedEvent;
+    type Snapshot = OrderSnapshot;
+    type Error = OrderError;
+
+    const AGGREGATE_TYPE: &'static str = "ordering_test";
+    const SNAPSHOT_TYPE: &'static str = "test.v1.OrderSnapshot";
+
+    fn handle(&self, command: Self::Command) -> Result<CommandOutcome<Self>, Self::Error> {
+        let OrderingTestCmd::Emit {
+            customer_id,
+            use_event_key,
+            override_ordering,
+        } = command;
+        let mut outcome = CommandOutcome::internal(vec![OrderInternalEvent {
+            kind: Some(order_event::Kind::Created(OrderCreated {
+                customer_id: customer_id.clone(),
+            })),
+        }])
+        .with_external(vec![CustomOrderedEvent {
+            customer_id,
+            use_event_key,
+        }]);
+        if let Some(ordering) = override_ordering {
+            outcome = outcome.with_ordering(ordering);
+        }
+        Ok(outcome)
+    }
+
+    fn apply(&mut self, _event: &Self::Event) {}
+
+    fn to_snapshot(&self) -> Self::Snapshot {
+        OrderSnapshot::default()
+    }
+
+    fn from_snapshot(_snapshot: Self::Snapshot) -> Self {
+        Self
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn ordering_key_precedence_supports_unordered_aggregate_and_custom_keys() {
+    use chronos_proto::cloudevents::ATTR_PARTITION_KEY;
+
+    let store = Arc::new(InMemoryEventStore::new());
+    let checkpoints = Arc::new(InMemoryCheckpointStore::new());
+
+    // 1. Default CommandHandler -> falls back to AggregateId.
+    let default_handler: CommandHandler<OrderingTestAggregate, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    );
+    let r1 = default_handler
+        .execute(
+            "agg-1",
+            OrderingTestCmd::Emit {
+                customer_id: "cust-alice".into(),
+                use_event_key: false,
+                override_ordering: None,
+            },
+            Metadata::default(),
+        )
+        .await
+        .expect("default ordering");
+    assert_eq!(r1.append.queued_outbox[0].partition_key, "agg-1");
+    assert_eq!(
+        attr_str(
+            r1.append.queued_outbox[0].event.as_ref().expect("ce"),
+            ATTR_PARTITION_KEY
+        ),
+        Some("agg-1")
+    );
+
+    // 2. Service opts out of ordering globally via with_default_ordering(Unordered) -> empty key & no partitionkey attr.
+    let unordered_handler: CommandHandler<OrderingTestAggregate, _, _> = CommandHandler::new(
+        Arc::clone(&store),
+        Arc::clone(&checkpoints),
+        CompactionPolicy::Never,
+    )
+    .with_default_ordering(OrderingKey::Unordered);
+    let r2 = unordered_handler
+        .execute(
+            "agg-2",
+            OrderingTestCmd::Emit {
+                customer_id: "cust-alice".into(),
+                use_event_key: false,
+                override_ordering: None,
+            },
+            Metadata::default(),
+        )
+        .await
+        .expect("unordered default");
+    assert_eq!(r2.append.queued_outbox[0].partition_key, "");
+    assert_eq!(
+        attr_str(
+            r2.append.queued_outbox[0].event.as_ref().expect("ce"),
+            ATTR_PARTITION_KEY
+        ),
+        None
+    );
+
+    // 3. IntegrationEvent::ordering_key() overrides handler default with custom domain ID.
+    let r3 = unordered_handler
+        .execute(
+            "agg-3",
+            OrderingTestCmd::Emit {
+                customer_id: "cust-alice".into(),
+                use_event_key: true,
+                override_ordering: None,
+            },
+            Metadata::default(),
+        )
+        .await
+        .expect("event custom ordering");
+    assert_eq!(r3.append.queued_outbox[0].partition_key, "cust-alice");
+    assert_eq!(
+        attr_str(
+            r3.append.queued_outbox[0].event.as_ref().expect("ce"),
+            ATTR_PARTITION_KEY
+        ),
+        Some("cust-alice")
+    );
+
+    // 4. CommandOutcome::with_ordering() overrides IntegrationEvent::ordering_key()!
+    let r4 = unordered_handler
+        .execute(
+            "agg-4",
+            OrderingTestCmd::Emit {
+                customer_id: "cust-alice".into(),
+                use_event_key: true,
+                override_ordering: Some(OrderingKey::custom("tenant-99")),
+            },
+            Metadata::default(),
+        )
+        .await
+        .expect("command override custom ordering");
+    assert_eq!(r4.append.queued_outbox[0].partition_key, "tenant-99");
+
+    // 5. CommandOutcome::unordered() explicitly opts out even when IntegrationEvent specifies a key.
+    let r5 = default_handler
+        .execute(
+            "agg-5",
+            OrderingTestCmd::Emit {
+                customer_id: "cust-alice".into(),
+                use_event_key: true,
+                override_ordering: Some(OrderingKey::Unordered),
+            },
+            Metadata::default(),
+        )
+        .await
+        .expect("command override unordered");
+    assert_eq!(r5.append.queued_outbox[0].partition_key, "");
+    assert_eq!(
+        attr_str(
+            r5.append.queued_outbox[0].event.as_ref().expect("ce"),
+            ATTR_PARTITION_KEY
+        ),
+        None
+    );
+}
