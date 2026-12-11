@@ -51,6 +51,16 @@ pub trait CheckpointStore: Send + Sync {
     /// Returns the minimum checkpoint across all registered projections, or `None` if no
     /// projections are registered (e.g. a write-only service with no projections).
     async fn min_checkpoint(&self) -> Result<Option<u64>, ChronosError>;
+
+    /// Returns `true` if this checkpoint store is shared/durable across multiple
+    /// pods (e.g., PostgreSQL Read DB #2), or `false` if it is local to a single
+    /// process (e.g., [`crate::memory::InMemoryCheckpointStore`]).
+    ///
+    /// Used by workers such as `PgProjectionWorker` to reject invalid
+    /// configurations like enabling single-leader election in Zero-Extra-DB mode.
+    fn is_shared(&self) -> bool {
+        true
+    }
 }
 
 /// Automatically transforms internal Write-DB events into a query-optimized Read Model.
@@ -102,6 +112,13 @@ where
             checkpoints,
             projections: Vec::new(),
         }
+    }
+
+    /// Returns `true` if the underlying [`CheckpointStore`] is shared across pods
+    /// (Dedicated Read DB #2) or `false` if it is process-local (Zero-Extra-DB mode).
+    #[must_use]
+    pub fn checkpoints_are_shared(&self) -> bool {
+        self.checkpoints.is_shared()
     }
 
     /// Registers a projection to be managed by this runner.

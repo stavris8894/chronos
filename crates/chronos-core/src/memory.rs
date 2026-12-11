@@ -412,6 +412,10 @@ impl CheckpointStore for InMemoryCheckpointStore {
         let guard = self.checkpoints.read().await;
         Ok(guard.values().copied().min())
     }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
 }
 
 /// Generic thread-safe in-memory Read Model store for **Zero-Extra-DB mode**.
