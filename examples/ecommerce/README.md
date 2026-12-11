@@ -15,7 +15,7 @@ Every microservice owns its own isolated logical PostgreSQL database — **zero 
 | **`inventory-svc`** | gRPC server (`:50051`) — Event-sourced stock reservations & releases | `inventory_db` | `INVENTORY_DB_URL` |
 | **`payment-svc`** | gRPC server (`:50052`) — Event-sourced charges & refunds (configurable limit) | `payment_db` | `PAYMENT_DB_URL` |
 | **`order-svc`** | gRPC server (`:50053`) — Order aggregate, Saga orchestrator, CQRS read model & leader-elected `OutboxRelay` | `order_write_db` + `order_read_db` | `ORDER_WRITE_DB_URL`, `ORDER_READ_DB_URL` |
-| **`notification-svc`** | Kafka consumer — Consumes `CloudEvents v1.0` with `PgInboxStore` deduplication, configurable `workers` & `StartOffset` | `notification_db` | `NOTIFICATION_DB_URL` |
+| **`notification-svc`** | Kafka consumer + gRPC Query (`:50054`) — Consumes `CloudEvents v1.0` with `PgInboxStore` deduplication, persists notifications, and serves `ListNotifications` | `notification_db` | `NOTIFICATION_DB_URL`, `NOTIFICATION_ADDR` |
 
 ### Checkout Saga Rollback Flow
 
@@ -76,8 +76,20 @@ Compose the root infrastructure file (`postgres`, `redpanda`, `jaeger`, and stan
 # Build and start all 8 containers (4 shared infra/tools + 4 microservices)
 docker compose -f docker-compose.yml -f examples/ecommerce/docker-compose.yml up -d --build
 
-# Fire a live test scenario (SeedStock + Happy Path + Idempotent Replay + Saga Rollback)
-cargo run -p ecommerce-demo -- --remote
+# Launch the interactive CLI Frontend Client (Commands & Queries menu):
+cargo run -p ecommerce-demo -- interactive
+
+# Or run individual commands & queries directly from the CLI:
+cargo run -p ecommerce-demo -- seed RUST-BOOK 10
+cargo run -p ecommerce-demo -- place-order cust-alice RUST-BOOK 1 2500
+cargo run -p ecommerce-demo -- place-order cust-bob RUST-BOOK 1 99900
+cargo run -p ecommerce-demo -- stock RUST-BOOK
+cargo run -p ecommerce-demo -- orders
+cargo run -p ecommerce-demo -- notifications
+cargo run -p ecommerce-demo -- rebuild-orders
+
+# Or run the full scripted live scenario in one command:
+cargo run -p ecommerce-demo -- demo
 
 # Open the standalone dynamic Flow Inspector UI & Jaeger to inspect the live flows:
 # - Chronos Flow Inspector: http://localhost:3000
