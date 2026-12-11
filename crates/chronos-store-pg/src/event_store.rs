@@ -434,6 +434,15 @@ impl EventStore for PgEventStore {
             .map_err(map_sqlx_err("commit save_snapshot tx"))
     }
 
+    async fn head_global_sequence(&self) -> Result<u64, ChronosError> {
+        let max_seq: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(global_sequence), 0) FROM chronos_events")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(map_sqlx_err("query head_global_sequence"))?;
+        from_pg_i64(max_seq, "chronos_events.max_global_sequence")
+    }
+
     async fn compact_stream(
         &self,
         snapshot: SnapshotRecord,

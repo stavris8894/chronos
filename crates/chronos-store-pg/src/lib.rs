@@ -14,6 +14,7 @@ mod convert;
 pub mod event_store;
 pub mod inbox_store;
 pub mod leader;
+pub mod maintenance;
 pub mod read_store;
 pub mod worker;
 
@@ -21,6 +22,10 @@ pub use checkpoint_store::{PgCheckpointStore, READ_SCHEMA_SQL};
 pub use event_store::{DEFAULT_NOTIFY_CHANNEL, PgEventStore, PgEventStoreConfig, WRITE_SCHEMA_SQL};
 pub use inbox_store::PgInboxStore;
 pub use leader::{PgLeaderElection, PgLeaderElectionConfig, PgLeaderLease, advisory_lock_key};
+pub use maintenance::{
+    DEFAULT_MAINTENANCE_LOCK, DEFAULT_RETENTION, PgMaintenanceConfig, PgMaintenanceReport,
+    PgMaintenanceWorker,
+};
 pub use read_store::PgProtoReadStore;
 pub use worker::{PgProjectionWorker, PgProjectionWorkerConfig};
 
@@ -30,6 +35,7 @@ pub mod prelude {
     pub use crate::event_store::{DEFAULT_NOTIFY_CHANNEL, PgEventStore, PgEventStoreConfig};
     pub use crate::inbox_store::PgInboxStore;
     pub use crate::leader::{PgLeaderElection, PgLeaderElectionConfig, PgLeaderLease};
+    pub use crate::maintenance::{PgMaintenanceConfig, PgMaintenanceReport, PgMaintenanceWorker};
     pub use crate::read_store::PgProtoReadStore;
     pub use crate::worker::{PgProjectionWorker, PgProjectionWorkerConfig};
 }

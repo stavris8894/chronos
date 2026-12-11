@@ -13,6 +13,7 @@ Complete reference of all configuration structs, policy enums, default values, a
 | `with_compaction_policy(policy)` | `CompactionPolicy` | `CompactionPolicy::Never` | Controls automatic snapshotting and terminal stream compaction. |
 | `with_event_source(source)` | `String` | `"chronos://default"` | CNCF CloudEvents `source` URI stamped on outgoing integration events. |
 | `with_default_ordering(key)` | `OrderingKey` | `OrderingKey::AggregateId` | Default external broker partition-key strategy when neither the command nor event overrides it. |
+| `with_upcasters(chain)` | `Arc<UpcasterChain>` | `None` | Optional event upcasting chain applied to historical events during aggregate stream replay. |
 
 ### `CompactionPolicy` (Enum)
 
@@ -63,6 +64,27 @@ Controls Kafka / broker partition routing and CNCF CloudEvents `partitionkey` (`
 | `ExpectedVersion::Exact(v)` | Append succeeds only if the current stream version equals `v`; otherwise returns `ChronosError::ConcurrencyConflict`. |
 | `ExpectedVersion::Any` | Disables optimistic version check (always appends at the latest version). |
 
+### `ProjectionManagerConfig`
+
+Coordinates multiple independent `Projection`s with background polling, graceful shutdown, `rebuild(name)` / `rebuild_all()`, and `lag_report()`.
+
+| Field / Builder | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `batch_size` / `.with_batch_size(n)` | `usize` | `100` | Maximum events fetched per `sync_once`, `catch_up`, and `rebuild` batch. |
+| `poll_interval` / `.with_poll_interval(d)` | `Duration` | `200ms` | Polling interval for `ProjectionManager::run` / `spawn`. |
+| `error_backoff` / `.with_error_backoff(d)` | `Duration` | `500ms` | Backoff delay after transient projection sync errors before retrying. |
+| `ProjectionManager::with_upcasters(chain)` | `Arc<UpcasterChain>` | `None` | Optional event upcasting chain applied to historical events before dispatching to projections. |
+
+### `UpcasterChain` & `UpcastingEventStore`
+
+Zero-migration schema evolution for immutable append-only event logs (`v1 -> v2 -> v3` chaining with built-in cycle detection; compacted checkpoints pass through untouched).
+
+| Type / Method | Behavior |
+| :--- | :--- |
+| `UpcasterChain::new().register(u)` | Registers an `EventUpcaster` matching `source_event_type()` (and optional `source_schema_version()`). |
+| `UpcastingEventStore::new(store, chain)` | Store-wide `EventStore` decorator that transparently upcasts events on `load_stream` and `read_all_from` for all handlers and projections. |
+| `upgrade_envelope(env, type, ver, payload)` | Helper for `EventUpcaster::upcast` that updates event type, schema version, and payload while preserving sequence numbers and metadata. |
+
 ---
 
 ## 2. `chronos-store-pg`
@@ -99,6 +121,18 @@ Used by `PgLeaderElection` (`pg_try_advisory_lock`) to run singleton background 
 | `PgEventStore::prune_published_outbox(older_than)` | `chronos_outbox` | `Duration` | Deletes rows where `published_at IS NOT NULL` and older than `older_than` (unpublished rows are never deleted). |
 | `PgEventStore::prune_idempotency_records(older_than)` | `chronos_idempotency` | `Duration` | Deletes write-side deduplication records older than `older_than`. |
 | `PgInboxStore::prune_processed(older_than)` | `chronos_inbox` | `Duration` | Deletes processed consumer inbox records older than `older_than`. |
+
+### `PgMaintenanceConfig` (`PgMaintenanceWorker`)
+
+Periodically runs the retention pruning methods above in the background (with `PgLeaderElection` enabled by default so `N` identical pods run a single leader with automatic failover).
+
+| Field / Builder | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `interval` / `.with_interval(d)` | `Duration` | `1h` | How frequently pruning passes run. |
+| `outbox_retention` / `.with_outbox_retention(opt)` | `Option<Duration>` | `Some(7d)` | Retention window for published `chronos_outbox` rows (`None` disables). |
+| `idempotency_retention` / `.with_idempotency_retention(opt)` | `Option<Duration>` | `Some(7d)` | Retention window for `chronos_idempotency` rows (`None` disables). |
+| `inbox_retention` / `.with_inbox_retention(opt)` | `Option<Duration>` | `Some(7d)` | Retention window for `chronos_inbox` rows when a `PgInboxStore` is attached (`None` disables). |
+| `leader_lock_name` / `.with_leader_election(...)` / `.without_leader_election()` | `Option<String>` | `Some("chronos-pg-maintenance")` | Advisory-lock name for single-leader execution across replicas. |
 
 ---
 
@@ -168,3 +202,14 @@ Propagated automatically via `ServerMetadataInterceptor`, `ClientMetadataInterce
 | :--- | :--- | :--- |
 | `SagaStep::timeout(&self)` | `None` (no timeout) | Optional `Duration` enforced on both forward `execute()` and rollback `compensate()` calls. On timeout, `SagaRunner` automatically triggers reverse-order compensation. |
 | Deterministic step idempotency keys | Automatic | `SagaRunner` automatically derives `saga:{saga_id}:step:{step_name}` (forward) and `saga:{saga_id}:comp:{step_name}` (compensation) so retries and crash `resume()` calls never double-execute side effects. |
+
+### `SagaRecoveryConfig` (`SagaRecoveryWorker`)
+
+Background crash-recovery watchdog that scans the `EventStore` for non-terminal Sagas (`Running` or `Compensating`) left idle after a pod crash and resumes them via `SagaRunner::resume`.
+
+| Field / Builder | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `stale_after` / `.with_stale_after(d)` | `Duration` | `30s` | Idle duration since a Saga's last journal event before it is considered orphaned and resumed. |
+| `scan_interval` / `.with_scan_interval(d)` | `Duration` | `10s` | Interval between background recovery sweeps. |
+| `batch_size` / `.with_batch_size(n)` | `usize` | `200` | Maximum events fetched per `EventStore::read_all_from` batch while advancing the cursor. |
+| `max_recoveries_per_sweep` / `.with_max_recoveries_per_sweep(n)` | `usize` | `25` | Maximum stale Sagas resumed in a single sweep (prevents thundering-herd recovery bursts). |

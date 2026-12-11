@@ -240,6 +240,11 @@ impl EventStore for InMemoryEventStore {
         Ok(events)
     }
 
+    async fn head_global_sequence(&self) -> Result<u64, ChronosError> {
+        let guard = self.inner.read().await;
+        Ok(guard.global_sequence)
+    }
+
     async fn save_snapshot(&self, snapshot: SnapshotRecord) -> Result<(), ChronosError> {
         let key = (
             snapshot.aggregate_type.clone(),
