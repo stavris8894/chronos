@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(awk -F'"' '/^\[workspace\.package\]/,/^\[/ { if ($0 ~ /^version *=/) { print $2; exit } }' Cargo.toml)
+          VERSION=$(awk -F'"' '/^\[workspace\.package\]/{in_sec=1; next} /^\[/{in_sec=0} in_sec && /^version *=/{print $2; exit}' Cargo.toml)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
