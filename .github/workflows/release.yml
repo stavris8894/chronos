@@ -185,19 +185,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Create GitHub Release with generated notes
+      - name: Create or update GitHub Release with crate links
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.verify.outputs.version }}
+        shell: bash
         run: |
-          gh release create "v${VERSION}" \
-            --title "Chronos v${VERSION}" \
-            --generate-notes \
-            --notes-start-tag "$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo '')" \
-            --notes "### Published Crates (v${VERSION})
+          set -euo pipefail
+          CRATE_LINKS="### Published Crates (v${VERSION})
           - [\`chronos-proto\`](https://crates.io/crates/chronos-proto/${VERSION}) — [docs.rs](https://docs.rs/chronos-proto/${VERSION})
           - [\`chronos-core\`](https://crates.io/crates/chronos-core/${VERSION}) — [docs.rs](https://docs.rs/chronos-core/${VERSION})
           - [\`chronos-store-pg\`](https://crates.io/crates/chronos-store-pg/${VERSION}) — [docs.rs](https://docs.rs/chronos-store-pg/${VERSION})
           - [\`chronos-broker-kafka\`](https://crates.io/crates/chronos-broker-kafka/${VERSION}) — [docs.rs](https://docs.rs/chronos-broker-kafka/${VERSION})
           - [\`chronos-grpc\`](https://crates.io/crates/chronos-grpc/${VERSION}) — [docs.rs](https://docs.rs/chronos-grpc/${VERSION})
           - [\`chronos-saga\`](https://crates.io/crates/chronos-saga/${VERSION}) — [docs.rs](https://docs.rs/chronos-saga/${VERSION})"
+
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            EXISTING=$(gh release view "v${VERSION}" --json body --jq '.body')
+            if [[ "$EXISTING" != *"### Published Crates (v${VERSION})"* ]]; then
+              gh release edit "v${VERSION}" --notes "${EXISTING}
+
+          ${CRATE_LINKS}"
+            fi
+          else
+            gh release create "v${VERSION}" \
+              --title "Chronos v${VERSION}" \
+              --generate-notes \
+              --notes-start-tag "$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo '')" \
+              --notes "${CRATE_LINKS}"
+          fi
