@@ -64,7 +64,7 @@ flowchart LR
 
 ### 1. System Dependencies
 
-- **Rust**: `1.89+` (Edition 2024)
+- **Rust**: `1.100+` (Edition 2024)
 - **Protocol Buffers compiler (`protoc`) + well-known types** (`google/protobuf/any.proto`, `timestamp.proto`):
   - **macOS**: `brew install protobuf`
   - **Debian / Ubuntu**: `sudo apt-get install -y protobuf-compiler libprotobuf-dev`
@@ -85,7 +85,7 @@ chronos-grpc = "0.1"           # tonic interceptors & status mapping
 chronos-saga = "0.1"           # Stateful Saga orchestrator
 
 prost = "0.14"
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

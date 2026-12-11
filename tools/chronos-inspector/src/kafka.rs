@@ -134,8 +134,7 @@ fn observe_message(msg: &BorrowedMessage<'_>, state: &InspectorState) {
     let offset = msg.offset();
     let record_key = msg
         .key()
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .unwrap_or_default();
+        .map_or_default(|b| String::from_utf8_lossy(b).into_owned());
     let raw = msg.payload().unwrap_or_default();
 
     let mut header_map = Map::new();
@@ -144,8 +143,7 @@ fn observe_message(msg: &BorrowedMessage<'_>, state: &InspectorState) {
             let h = headers.get(idx);
             let val = h
                 .value
-                .map(|b| String::from_utf8_lossy(b).into_owned())
-                .unwrap_or_default();
+                .map_or_default(|b| String::from_utf8_lossy(b).into_owned());
             header_map.insert(h.key.to_owned(), Value::String(val));
         }
     }

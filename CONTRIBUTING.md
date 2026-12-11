@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **Chronos**!
 
 ## Development Prerequisites
 
-- **Rust**: `1.89+` (Edition 2024)
+- **Rust**: `1.100+` (Edition 2024)
 - **Protobuf Compiler**: `protoc` + well-known types (`brew install protobuf` on macOS; `sudo apt-get install protobuf-compiler libprotobuf-dev` on Ubuntu/Debian)
 - **C/C++ toolchain & `cmake`**: required by `rdkafka`
 - **Docker & Docker Compose**: required for running live PostgreSQL & Redpanda integration tests

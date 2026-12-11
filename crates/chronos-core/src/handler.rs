@@ -139,6 +139,41 @@ where
         Ok((aggregate, loaded.current_version))
     }
 
+    async fn try_deduplicate(
+        &self,
+        aggregate_id: &str,
+        metadata: &Metadata,
+    ) -> Result<Option<ExecutionResult<A>>, ChronosError> {
+        let Some(key) = metadata
+            .idempotency_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+        else {
+            return Ok(None);
+        };
+
+        let Some(previous) = self
+            .store
+            .find_idempotency_record(A::AGGREGATE_TYPE, aggregate_id, key)
+            .await?
+        else {
+            return Ok(None);
+        };
+
+        debug!(
+            aggregate_type = A::AGGREGATE_TYPE,
+            aggregate_id,
+            idempotency_key = key,
+            "command deduplicated via write-side idempotency key"
+        );
+        let (aggregate, _) = self.load(aggregate_id).await?;
+        Ok(Some(ExecutionResult {
+            aggregate,
+            append: previous,
+            compacted: None,
+        }))
+    }
+
     /// Executes `command` against `aggregate_id`:
     ///
     /// 1. If `metadata.idempotency_key` is set and already committed for this aggregate,
@@ -155,34 +190,23 @@ where
         command: A::Command,
         metadata: Metadata,
     ) -> Result<ExecutionResult<A>, ChronosError> {
-        if let Some(key) = metadata
-            .idempotency_key
-            .as_deref()
-            .filter(|k| !k.is_empty())
-            && let Some(previous) = self
-                .store
-                .find_idempotency_record(A::AGGREGATE_TYPE, aggregate_id, key)
-                .await?
-        {
-            debug!(
-                aggregate_type = A::AGGREGATE_TYPE,
-                aggregate_id,
-                idempotency_key = key,
-                "command deduplicated via write-side idempotency key"
-            );
-            let (aggregate, _) = self.load(aggregate_id).await?;
-            return Ok(ExecutionResult {
-                aggregate,
-                append: previous,
-                compacted: None,
-            });
+        if let Some(dedup) = self.try_deduplicate(aggregate_id, &metadata).await? {
+            return Ok(dedup);
         }
 
         let (mut aggregate, current_version) = self.load(aggregate_id).await?;
 
-        let outcome = aggregate
-            .handle(command)
-            .map_err(|err| ChronosError::Domain(err.to_string()))?;
+        let outcome = match aggregate.handle(command) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                // Re-check idempotency in case a concurrent twin request with the exact
+                // same key committed between our initial check and `self.load()`.
+                if let Some(dedup) = self.try_deduplicate(aggregate_id, &metadata).await? {
+                    return Ok(dedup);
+                }
+                return Err(ChronosError::Domain(err.to_string()));
+            }
+        };
 
         let expected = if current_version == 0 {
             ExpectedVersion::NoStream

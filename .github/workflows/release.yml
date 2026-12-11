@@ -27,7 +27,7 @@ jobs:
       dry_run: ${{ steps.meta.outputs.dry_run }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Extract workspace version & validate tag
         id: meta
@@ -84,7 +84,7 @@ jobs:
     environment: crates-io
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install system build dependencies
         run: |
@@ -183,7 +183,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Create GitHub Release with generated notes
         env:

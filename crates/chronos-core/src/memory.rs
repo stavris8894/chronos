@@ -78,17 +78,13 @@ impl EventStore for InMemoryEventStore {
         let snapshot = guard.snapshots.get(&key).cloned();
         let snapshot_version = snapshot.as_ref().map_or(0, |s| s.version);
 
-        let events = guard
-            .streams
-            .get(&key)
-            .map(|seqs| {
-                seqs.iter()
-                    .filter_map(|seq| guard.global_log.get(seq))
-                    .filter(|env| env.aggregate_version > snapshot_version)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let events = guard.streams.get(&key).map_or_default(|seqs| {
+            seqs.iter()
+                .filter_map(|seq| guard.global_log.get(seq))
+                .filter(|env| env.aggregate_version > snapshot_version)
+                .cloned()
+                .collect()
+        });
 
         Ok(LoadedStream {
             snapshot,
