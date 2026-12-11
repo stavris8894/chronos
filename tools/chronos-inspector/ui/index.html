@@ -138,6 +138,7 @@
                   <option value="100">Last 100</option>
                   <option value="200">Last 200</option>
                 </select>
+                <button type="button" class="btn btn-secondary" id="btn-publish-topic" disabled>Publish Message</button>
                 <button type="button" class="btn btn-primary" id="btn-reload-topic" disabled>Reload</button>
               </div>
             </div>
@@ -238,7 +239,7 @@
           <div class="card-header">
             <div>
               <h2>Kafka Consumer Groups</h2>
-              <p class="card-subtitle">Live broker group coordinator status · Click any group to inspect members</p>
+              <p class="card-subtitle">Live broker group coordinator status · Click any group to inspect members and per-partition lag</p>
             </div>
             <div class="controls-inline">
               <button type="button" class="btn btn-primary" id="btn-reload-groups">Reload Groups</button>
@@ -279,6 +280,65 @@
       </div>
     </div>
     <div class="drawer-body" id="inspector-body"></div>
+  </dialog>
+
+  <!-- PUBLISH TEST MESSAGE MODAL (Native modal dialog with light-dismiss & Esc) -->
+  <dialog id="publish-dialog" class="publish-dialog" closedby="any" aria-labelledby="publish-dialog-title">
+    <div class="drawer-header">
+      <div class="drawer-title-wrap">
+        <h1 id="publish-dialog-title">Publish Test Message</h1>
+        <p class="drawer-subtitle mono" id="publish-dialog-topic"></p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="btn btn-icon" aria-label="Close publish dialog">&times;</button>
+      </form>
+    </div>
+    <form id="publish-form" class="publish-form">
+      <div class="form-grid">
+        <label class="form-field">
+          <span>Mode</span>
+          <select id="publish-mode" class="select-input">
+            <option value="cloudevent" selected>CloudEvent (Protobuf TextData)</option>
+            <option value="raw">Raw UTF-8 / JSON</option>
+          </select>
+        </label>
+        <label class="form-field">
+          <span>Partition Key <small>(optional)</small></span>
+          <input type="text" id="publish-partition-key" class="search-input full-width" placeholder="e.g. order-123" />
+        </label>
+      </div>
+
+      <div id="publish-ce-fields" class="form-grid">
+        <label class="form-field">
+          <span>CloudEvent Type</span>
+          <input type="text" id="publish-ce-type" class="search-input full-width" placeholder="chronos.inspector.test.v1" />
+        </label>
+        <label class="form-field">
+          <span>CloudEvent Source</span>
+          <input type="text" id="publish-ce-source" class="search-input full-width" placeholder="/tools/chronos-inspector" />
+        </label>
+        <label class="form-field">
+          <span>Subject <small>(optional)</small></span>
+          <input type="text" id="publish-ce-subject" class="search-input full-width" placeholder="aggregate_id" />
+        </label>
+        <label class="form-field">
+          <span>Correlation ID <small>(optional)</small></span>
+          <input type="text" id="publish-correlation-id" class="search-input full-width" placeholder="corr-uuid" />
+        </label>
+      </div>
+
+      <label class="form-field">
+        <span>Payload (UTF-8 / JSON)</span>
+        <textarea id="publish-payload" class="textarea-input mono" rows="6" required placeholder='{"hello": "chronos"}'></textarea>
+      </label>
+
+      <div id="publish-feedback" class="replay-feedback" role="status" aria-live="polite"></div>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-secondary" id="btn-publish-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="btn-publish-submit">Publish to Kafka</button>
+      </div>
+    </form>
   </dialog>
 
   <script type="module" src="/js/main.js"></script>

@@ -6,6 +6,7 @@ pub mod broker;
 pub mod error;
 pub mod event;
 pub mod handler;
+pub mod health;
 pub mod memory;
 pub mod projection;
 pub mod store;
@@ -21,6 +22,10 @@ pub mod prelude {
     pub use crate::error::ChronosError;
     pub use crate::event::{DomainEvent, IntegrationEvent, Metadata, NoExternalEvent, OrderingKey};
     pub use crate::handler::{CommandHandler, CompactionPolicy, ExecutionResult};
+    pub use crate::health::{
+        ComponentHealth, HealthCheck, HealthRegistry, HealthReport, HealthStatus,
+        ProjectionLagHealthCheck,
+    };
     pub use crate::memory::{
         InMemoryBroker, InMemoryCheckpointStore, InMemoryEventStore, InMemoryInboxStore,
         InMemoryReadStore,

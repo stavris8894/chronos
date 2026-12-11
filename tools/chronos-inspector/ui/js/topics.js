@@ -1,8 +1,9 @@
 import { appState } from './state.js';
-import { fetchTopicMessages } from './api.js';
+import { fetchTopicMessages, publishTopicMessage } from './api.js';
 import { inspectTopicMessage } from './inspector.js';
 
 let browseRequestId = 0;
+let publishDialogInitialized = false;
 
 export function renderTopicsSidebar() {
   const list = document.getElementById('topic-list');
@@ -123,6 +124,7 @@ export function renderTopicDetailPane() {
   const titleEl = document.getElementById('selected-topic-title');
   const dlqBadge = document.getElementById('selected-topic-dlq-badge');
   const metaEl = document.getElementById('selected-topic-meta');
+  const publishBtn = document.getElementById('btn-publish-topic');
   const reloadBtn = document.getElementById('btn-reload-topic');
   const strip = document.getElementById('partition-strip');
   const tbody = document.getElementById('topic-messages-tbody');
@@ -132,6 +134,7 @@ export function renderTopicDetailPane() {
     titleEl.textContent = 'Select a topic to inspect messages';
     dlqBadge.hidden = true;
     metaEl.textContent = 'Choose any topic from the left list to browse partition watermarks and messages';
+    if (publishBtn) publishBtn.disabled = true;
     reloadBtn.disabled = true;
     strip.innerHTML = '';
     tbody.innerHTML =
@@ -140,6 +143,7 @@ export function renderTopicDetailPane() {
   }
 
   titleEl.textContent = topic;
+  if (publishBtn) publishBtn.disabled = false;
   reloadBtn.disabled = appState.topicBrowseLoading;
 
   const data = appState.topicBrowseData;
@@ -263,6 +267,110 @@ export function renderTopicDetailPane() {
     tr.append(tdPart, tdTime, tdKey, tdType, tdSource, tdPreview);
     tbody.appendChild(tr);
   }
+}
+
+export function initPublishDialog() {
+  if (publishDialogInitialized) return;
+  publishDialogInitialized = true;
+
+  const dialog = document.getElementById('publish-dialog');
+  const openBtn = document.getElementById('btn-publish-topic');
+  const cancelBtn = document.getElementById('btn-publish-cancel');
+  const form = document.getElementById('publish-form');
+  const modeSelect = document.getElementById('publish-mode');
+  const ceFields = document.getElementById('publish-ce-fields');
+  const topicLabel = document.getElementById('publish-dialog-topic');
+  const payloadEl = document.getElementById('publish-payload');
+  const feedbackEl = document.getElementById('publish-feedback');
+  const submitBtn = document.getElementById('btn-publish-submit');
+
+  if (!dialog || !openBtn || !form) return;
+
+  // Fallback light-dismiss for browsers without <dialog closedby="any"> (e.g. Safari)
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    dialog.addEventListener('click', (event) => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      const isDialogContent =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (!isDialogContent) {
+        dialog.close();
+      }
+    });
+  }
+
+  const syncModeFields = () => {
+    if (ceFields && modeSelect) {
+      ceFields.hidden = modeSelect.value === 'raw';
+    }
+  };
+
+  if (modeSelect) {
+    modeSelect.addEventListener('change', syncModeFields);
+  }
+
+  openBtn.addEventListener('click', () => {
+    const topic = appState.inspectedTopic;
+    if (!topic) return;
+    topicLabel.textContent = `Target topic: ${topic}`;
+    feedbackEl.className = 'replay-feedback';
+    feedbackEl.textContent = '';
+    if (!payloadEl.value.trim()) {
+      payloadEl.value = '{\n  "hello": "chronos"\n}';
+    }
+    syncModeFields();
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+  });
+
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', () => dialog.close());
+  }
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const topic = appState.inspectedTopic;
+    if (!topic) return;
+
+    const mode = modeSelect ? modeSelect.value : 'cloudevent';
+    const optionalVal = (id) => {
+      const el = document.getElementById(id);
+      const val = el ? el.value.trim() : '';
+      return val || null;
+    };
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Publishing...';
+    feedbackEl.className = 'replay-feedback';
+    feedbackEl.textContent = '';
+
+    try {
+      const result = await publishTopicMessage(topic, {
+        mode,
+        partition_key: optionalVal('publish-partition-key'),
+        ce_type: mode === 'cloudevent' ? optionalVal('publish-ce-type') : null,
+        ce_source: mode === 'cloudevent' ? optionalVal('publish-ce-source') : null,
+        ce_subject: mode === 'cloudevent' ? optionalVal('publish-ce-subject') : null,
+        correlation_id: mode === 'cloudevent' ? optionalVal('publish-correlation-id') : null,
+        payload: payloadEl.value,
+      });
+
+      const ceSuffix = result.ce_id ? ` · ce_id=${result.ce_id}` : '';
+      feedbackEl.className = 'replay-feedback ok';
+      feedbackEl.textContent = `Published to ${result.topic} (partition ${result.partition} @ offset ${result.offset})${ceSuffix}`;
+      await loadInspectedTopicMessages();
+    } catch (err) {
+      feedbackEl.className = 'replay-feedback err';
+      feedbackEl.textContent = `Publish failed: ${err.message}`;
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Publish to Kafka';
+    }
+  });
 }
 
 function escapeHtml(str) {
