@@ -44,6 +44,15 @@ pub mod events {
     }
 }
 
+/// Public gRPC contract for `notification-svc` queries.
+pub mod notification {
+    /// Version 1 of the Notification gRPC API.
+    #[allow(missing_docs, clippy::all, clippy::pedantic)]
+    pub mod v1 {
+        tonic::include_proto!("ecommerce.notification.v1");
+    }
+}
+
 #[cfg(feature = "telemetry")]
 pub mod telemetry;
 

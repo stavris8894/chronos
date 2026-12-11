@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package ecommerce.notification.v1;
+
+// Public gRPC Query API for inspecting customer notifications dispatched by
+// `notification-svc` after consuming Kafka CloudEvents v1.0.
+service NotificationService {
+  // Lists persisted notifications (optionally filtered by customer_id).
+  rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse);
+}
+
+message ListNotificationsRequest {
+  // Optional filter; empty string returns all notifications.
+  string customer_id = 1;
+}
+
+message NotificationRecord {
+  string notification_id = 1;
+  string order_id = 2;
+  string customer_id = 3;
+  string status = 4;
+  string message = 5;
+  string ce_id = 6;
+  string topic = 7;
+  int32 partition = 8;
+  int64 offset = 9;
+  string sent_at = 10;
+}
+
+message ListNotificationsResponse {
+  repeated NotificationRecord notifications = 1;
+}

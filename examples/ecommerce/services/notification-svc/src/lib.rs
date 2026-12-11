@@ -1,8 +1,10 @@
-//! `notification-svc`: Independent Kafka `CloudEvents` v1.0 consumer microservice.
-//!
-//! Subscribes to `ecommerce.orders.v1` and deduplicates at-least-once deliveries
-//! via Chronos's Transactional Inbox (`InboxStore` / `PgInboxStore`).
+//! Standalone **Notification Service** (`notification-svc`) — Kafka `CloudEvents`
+//! consumer + `NotificationService` gRPC Query API backed by `notification_db`.
 
+pub mod grpc;
 pub mod handler;
+pub mod store;
 
+pub use grpc::{NotificationGrpcService, build_grpc_server};
 pub use handler::NotificationHandler;
+pub use store::{InMemoryNotificationStore, NotificationStore, PgNotificationStore};

@@ -8,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "proto/inventory/v1/inventory.proto",
         "proto/payment/v1/payment.proto",
         "proto/order/v1/order.proto",
+        "proto/notification/v1/notification.proto",
         "proto/events/v1/order_events.proto",
     ];
     for proto in protos {
