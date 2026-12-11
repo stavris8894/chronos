@@ -171,6 +171,24 @@ OBSERVABILITY:
     );
 }
 
+fn print_interactive_menu() {
+    println!(
+        "\nCOMMANDS (Writes):\n  \
+           [1] Seed stock                  (+10 RUST-BOOK -> inventory-svc)\n  \
+           [2] Place Happy-Path order      (cust-alice, $25.00 -> CONFIRMED)\n  \
+           [3] Place Declined order        (cust-bob, $999.00 -> Saga Rollback)\n  \
+           [4] Replay Idempotent order     (same x-idempotency-key twice -> DEDUP)\n  \
+           [5] Rebuild Order Read Model    (replay order_write_db -> order_read_db)\n\n\
+         QUERIES (Reads):\n  \
+           [6] Check Inventory Stock       (RUST-BOOK -> inventory-svc)\n  \
+           [7] List Orders                 (CQRS Read DB -> order-svc)\n  \
+           [8] List Sent Notifications     (notification_db -> notification-svc)\n\n\
+         OTHER:\n  \
+           [h] Help                        (show this menu again)\n  \
+           [q] Quit"
+    );
+}
+
 #[allow(clippy::too_many_lines)]
 async fn run_interactive(
     clients: &mut RemoteClients,
@@ -179,21 +197,10 @@ async fn run_interactive(
     println!("  Chronos E-Commerce Interactive CLI Client");
     println!("  Flow Inspector: http://localhost:3000 | Jaeger: :16686");
     println!("===============================================================");
+    print_interactive_menu();
 
     loop {
-        println!(
-            "\nChoose an action:\n  \
-             [1] COMMAND: Seed stock (+10 RUST-BOOK)\n  \
-             [2] COMMAND: Place Happy-Path order ($25.00 -> CONFIRMED)\n  \
-             [3] COMMAND: Place Payment-Declined order ($999.00 -> Saga Rollback)\n  \
-             [4] COMMAND: Place Custom order (customer / sku / qty / cents / idempotency key)\n  \
-             [5] QUERY:   Check Inventory Stock\n  \
-             [6] QUERY:   List Orders (CQRS Read DB)\n  \
-             [7] QUERY:   List Sent Notifications (notification-svc)\n  \
-             [8] COMMAND: Rebuild Order Read Model (replay Write DB -> Read DB)\n  \
-             [q] Quit"
-        );
-        let choice = prompt("\n> ")?;
+        let choice = prompt("\nchronos> ")?;
         match choice.as_str() {
             "1" => {
                 if let Err(e) = cmd_seed(clients, "RUST-BOOK", 10).await {
@@ -215,49 +222,67 @@ async fn run_interactive(
                 }
             }
             "4" => {
-                let cust = prompt_default("Customer ID", "cust-alice")?;
-                let sku = prompt_default("SKU", "RUST-BOOK")?;
-                let qty: u32 = prompt_default("Quantity", "1")?.parse().unwrap_or(1);
-                let cents: u64 = prompt_default("Total (cents, limit 50000)", "2500")?
-                    .parse()
-                    .unwrap_or(2500);
-                let idem = prompt("Idempotency Key (blank = auto): ")?;
-                let idem_opt = if idem.is_empty() {
-                    None
-                } else {
-                    Some(idem.as_str())
-                };
-                if let Err(e) = cmd_place_order(clients, &cust, &sku, qty, cents, idem_opt).await {
+                let order_id = format!("ord-{}", &Uuid::new_v4().simple().to_string()[..6]);
+                let idem_key = format!("idem-replay-{order_id}");
+                println!("Sending 1st request with idempotency_key={idem_key}...");
+                if let Err(e) = cmd_place_order_with_id(
+                    clients,
+                    &order_id,
+                    "cust-alice",
+                    "RUST-BOOK",
+                    1,
+                    2500,
+                    &idem_key,
+                )
+                .await
+                {
                     eprintln!("Error: {e}");
+                } else {
+                    println!(
+                        "Sending 2nd (duplicate) request with same idempotency_key={idem_key}..."
+                    );
+                    if let Err(e) = cmd_place_order_with_id(
+                        clients,
+                        &order_id,
+                        "cust-alice",
+                        "RUST-BOOK",
+                        1,
+                        2500,
+                        &idem_key,
+                    )
+                    .await
+                    {
+                        eprintln!("Error: {e}");
+                    }
                 }
             }
             "5" => {
-                let sku = prompt_default("SKU", "RUST-BOOK")?;
-                if let Err(e) = query_stock(clients, &sku).await {
-                    eprintln!("Error: {e}");
-                }
-            }
-            "6" => {
-                if let Err(e) = query_orders(clients).await {
-                    eprintln!("Error: {e}");
-                }
-            }
-            "7" => {
-                let cust = prompt("Filter by customer ID (blank = all): ")?;
-                if let Err(e) = query_notifications(clients, &cust).await {
-                    eprintln!("Error: {e}");
-                }
-            }
-            "8" => {
                 if let Err(e) = cmd_rebuild_orders(clients).await {
                     eprintln!("Error: {e}");
                 }
             }
+            "6" => {
+                if let Err(e) = query_stock(clients, "RUST-BOOK").await {
+                    eprintln!("Error: {e}");
+                }
+            }
+            "7" => {
+                if let Err(e) = query_orders(clients).await {
+                    eprintln!("Error: {e}");
+                }
+            }
+            "8" => {
+                if let Err(e) = query_notifications(clients, "").await {
+                    eprintln!("Error: {e}");
+                }
+            }
+            "h" | "help" | "?" => print_interactive_menu(),
             "q" | "quit" | "exit" => {
                 println!("Bye!");
                 break;
             }
-            _ => println!("Unknown option `{choice}`."),
+            "" => {}
+            _ => println!("Unknown option `{choice}`. Type `h` or `help` to see all options."),
         }
     }
     Ok(())
@@ -297,20 +322,32 @@ async fn cmd_place_order(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let order_id = format!("ord-{}", &Uuid::new_v4().simple().to_string()[..6]);
     let key = idem_key.map_or_else(|| format!("place-{order_id}"), ToOwned::to_owned);
+    cmd_place_order_with_id(clients, &order_id, customer, sku, qty, total_cents, &key).await
+}
+
+async fn cmd_place_order_with_id(
+    clients: &mut RemoteClients,
+    order_id: &str,
+    customer: &str,
+    sku: &str,
+    qty: u32,
+    total_cents: u64,
+    key: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let corr = format!("flow-{order_id}");
 
     let res = clients
         .order
         .place_order(with_trace(
             PlaceOrderRequest {
-                order_id: order_id.clone(),
+                order_id: order_id.to_owned(),
                 customer_id: customer.to_owned(),
                 sku: sku.to_owned(),
                 quantity: qty,
                 total_cents,
             },
             &corr,
-            &key,
+            key,
         ))
         .await?
         .into_inner();
@@ -598,15 +635,6 @@ fn prompt(label: &str) -> io::Result<String> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_owned())
-}
-
-fn prompt_default(label: &str, default: &str) -> io::Result<String> {
-    let val = prompt(&format!("{label} [{default}]: "))?;
-    if val.is_empty() {
-        Ok(default.to_owned())
-    } else {
-        Ok(val)
-    }
 }
 
 fn with_trace<T>(payload: T, correlation_id: &str, idempotency_key: &str) -> Request<T> {
