@@ -88,6 +88,6 @@ Projections implement one trait (`Projection`) and run in either mode without ch
 | `chronos-store-pg` | Implemented | PostgreSQL Write DB (`PgEventStore`, `PgInboxStore`: canonical `schema/write.sql` + `init_schema`/`reset_schema`, ACID event+CloudEvents outbox append, snapshots, safe compaction, `pg_notify`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY` + polling fallback) |
 | `chronos-read-store` | Optional / Future | Additional Read DB #2 adapters (e.g., MongoDB / Redis) |
 | `chronos-broker-kafka` | Implemented | Kafka / Redpanda transport (`KafkaPublisher` & `KafkaConsumerWorker` via `rdkafka`) with CloudEvents v1.0 Protobuf + `ce_*` headers, manual offset commits, Inbox deduplication, exponential backoff retries & DLQ routing |
-| `chronos-grpc` | Planned (Phase 4) | `tonic` gRPC server/client interceptors for `Metadata` & OpenTelemetry trace propagation |
-| `chronos-saga` | Planned (Phase 4) | Stateful Saga orchestrator engine with compensation steps & step timeouts |
+| `chronos-grpc` | Implemented | `tonic` gRPC server/client interceptors, task-local `Metadata` & W3C `traceparent` propagation, and `ChronosError` -> `tonic::Status` conversions |
+| `chronos-saga` | Implemented | Event-sourced stateful Saga orchestrator (`SagaStep`, `SagaDefinition`, `SagaRunner`) with per-step timeouts, reverse-order compensations, and crash recovery (`resume`) |
 | `examples/ecommerce-saga` | Planned (Phase 5) | Runnable 3-microservice demo (`order`, `inventory`, `payment`) with `docker-compose.yml` |

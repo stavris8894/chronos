@@ -1,0 +1,25 @@
+[package]
+name = "chronos-saga"
+description = "Event-sourced stateful Saga orchestrator with forward steps, per-step timeouts, crash recovery, and reverse-order compensation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chronos-proto.workspace = true
+chronos-core.workspace = true
+
+async-trait.workspace = true
+bytes.workspace = true
+prost.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+chronos-store-pg = { path = "../chronos-store-pg" }
+sqlx.workspace = true

@@ -30,15 +30,15 @@
   - [x] `KafkaConsumerWorker` (`rdkafka::StreamConsumer` with manual offset commit, poison-pill protection, Inbox dedup, exponential backoff retries & DLQ routing)
   - [x] Live Redpanda / Kafka end-to-end test (`tests/kafka_outbox_inbox_dlq.rs`)
 
-## Phase 4 — gRPC Interop & Stateful Saga Engine (Next)
-- [ ] `chronos-grpc`:
-  - [ ] `tonic` client/server interceptors propagating `correlation_id`, `causation_id`, and `traceparent`
-  - [ ] Helper conversions between `ChronosError` and `tonic::Status`
-- [ ] `chronos-saga`:
-  - [ ] Persisted `Saga` trait & `SagaRunner`
-  - [ ] Forward steps (gRPC command / Kafka event) + compensating rollback actions on failure/timeout
+## Phase 4 — gRPC Interop & Stateful Saga Engine (Completed)
+- [x] `chronos-grpc`:
+  - [x] `tonic` server/client interceptors (`ServerMetadataInterceptor`, `ClientMetadataInterceptor`) + task-local `with_metadata_scope` propagating `correlation_id`, `causation_id`, `traceparent`, and `x-chronos-*` headers
+  - [x] Helper conversions between `ChronosError` and `tonic::Status` (`IntoGrpcStatus`, `ResultGrpcExt::map_grpc_err`)
+- [x] `chronos-saga`:
+  - [x] Event-sourced persisted `SagaStep`, `SagaDefinition`, and `SagaRunner` backed by any `EventStore` (`InMemoryEventStore` or `PgEventStore`)
+  - [x] Forward steps with per-step timeouts, reverse-order compensating rollback actions, and crash recovery (`SagaRunner::resume`)
 
-## Phase 5 — Portfolio Showcase Demo & Polish
+## Phase 5 — Portfolio Showcase Demo & Polish (Next)
 - [ ] `examples/ecommerce-saga`: 3 microservices (`order-svc`, `inventory-svc`, `payment-svc`) communicating via gRPC + Kafka, demonstrating CQRS (2 DBs + in-memory mode), terminal compaction, and Saga rollback
 - [ ] OpenTelemetry + Jaeger tracing visualization in `docker-compose.yml`
 - [ ] GitHub Actions CI (`cargo fmt --check`, `cargo clippy`, `cargo test`)

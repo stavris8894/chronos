@@ -23,15 +23,16 @@ An Event-Driven Architecture (EDA), CQRS, Event Sourcing, and Saga framework for
 chronos/
 ├── .agents/rules/       # Workspace architecture & Rust guidelines
 ├── docs/                # Architecture documentation & roadmap
-├── docker-compose.yml   # Local Postgres Write DB #1, Read DB #2 & Redpanda
+├── docker/              # PostgreSQL multi-DB init scripts
+├── docker-compose.yml   # Local Postgres (chronos_write + chronos_read) & Redpanda
 ├── crates/
 │   ├── chronos-proto/       # Shared Protobuf & CNCF CloudEvents v1.0 schemas
 │   ├── chronos-core/        # Core traits, CommandHandler, ProjectionRunner, OutboxRelay & ConsumerProcessor
 │   ├── chronos-store-pg/    # PostgreSQL Write DB #1 (EventStore + Inbox) & Read DB #2 + LISTEN/NOTIFY worker
-│   └── chronos-broker-kafka/# Kafka / Redpanda CloudEvents producer, consumer group worker & DLQ transport
+│   ├── chronos-broker-kafka/# Kafka / Redpanda CloudEvents producer, consumer group worker & DLQ transport
+│   ├── chronos-grpc/        # tonic gRPC interceptors, task-local trace propagation & error-to-Status mapping
+│   └── chronos-saga/        # Event-sourced stateful Saga orchestrator with timeouts, compensation & resume
 └── (upcoming)
-    ├── chronos-grpc/
-    ├── chronos-saga/
     └── examples/ecommerce-saga/
 ```
 
@@ -42,9 +43,10 @@ chronos/
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Live 2-DB PostgreSQL & Redpanda/Kafka integration tests
+# Live PostgreSQL (Write DB + Read DB), Saga & Redpanda/Kafka integration tests
 docker compose up -d
 cargo test -p chronos-store-pg -- --ignored
+cargo test -p chronos-saga -- --ignored
 cargo test -p chronos-broker-kafka -- --ignored
 
 # Criterion micro-benchmarks (Protobuf, CloudEvents v1.0, Replay vs. Compaction)
