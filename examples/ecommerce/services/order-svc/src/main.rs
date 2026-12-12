@@ -59,9 +59,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     store.init_schema().await?;
     checkpoints.init_schema().await?;
 
-    // Start background OutboxRelay under PostgreSQL advisory-lock leader election
-    // so multiple identical `order-svc` pods never publish duplicate outbox rows.
-    let (_relay_shutdown_tx, relay_shutdown_rx) = watch::channel(false);
+    // Start background OutboxRelay & PgMaintenanceWorker under PostgreSQL advisory-lock
+    // leader election so multiple identical `order-svc` pods never duplicate work.
+    let (_bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
+    let maintenance = Arc::new(PgMaintenanceWorker::with_config(
+        Arc::clone(&store),
+        PgMaintenanceConfig::default().with_leader_election("order-svc:pg-maintenance"),
+    ));
+    let _maintenance_handle = maintenance.spawn(bg_shutdown_rx.clone());
+
     if let Ok(brokers) = std::env::var("CHRONOS_KAFKA_BROKERS")
         && !brokers.is_empty()
     {
@@ -74,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             service = "order-svc",
             brokers, "starting leader-elected OutboxRelay for CloudEvents v1.0"
         );
+        let relay_shutdown_rx = bg_shutdown_rx.clone();
         tokio::spawn(async move {
             let _ = election
                 .run_as_leader(relay_shutdown_rx, |rx| {
