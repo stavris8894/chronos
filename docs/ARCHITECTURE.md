@@ -80,9 +80,16 @@ Chronos enforces idempotency across all four architectural layers:
 - **Read Model Projections (Write DB → Read DB #2)**: In addition to `chronos_checkpoints`, `PgProtoReadStore` and `InMemoryReadStore` track per-row `last_global_sequence` watermarks (`apply_at` / `upsert_at` returning `ReadApplyOutcome::SkippedDuplicate`) so crash-recovery replays never double-count.
 - **Saga & Domain Layer**: `SagaRunner` automatically derives deterministic per-step idempotency keys (`saga:{saga_id}:step:{name}` and `saga:{saga_id}:comp:{name}`) and offers `execute_or_resume()` for idempotent workflow retries, while service aggregates keep domain transitions naturally safe.
 
-### 2.6 Sagas & Distributed Tracing (Phase 4)
+### 2.6 Sagas & Distributed Tracing
 - **Correlation Propagation**: `EventMetadata` carries `correlation_id`, `causation_id`, and W3C `traceparent` across gRPC interceptors, Write DB events, Outbox messages, and Kafka headers.
 - **Stateful Sagas**: Modeled as event-sourced state machines persisted in the Write DB, orchestrating multi-service steps (via gRPC or Kafka) with automatic compensating actions on failure or timeout.
+
+### 2.7 Schema Evolution & Operations (v0.2)
+- **Event Upcasting**: `EventUpcaster`s are registered in an `UpcasterChain` (`v1 -> v2 -> v3`, with cycle/self-loop detection and passthrough of compacted checkpoints). `UpcastingEventStore<S>` wraps any `EventStore`; `CommandHandler` and `ProjectionRunner` accept `.with_upcasters(...)`. Stored events are never rewritten.
+- **Multi-Projection Management**: `ProjectionManager` runs many projections with graceful shutdown and targeted `rebuild`; `ProjectionRunner::lag_report` returns `ProjectionLag` using the O(1) `EventStore::head_global_sequence()`.
+- **Crash Recovery**: `SagaRecoveryWorker` scans any `EventStore` for orphaned `Running` / `Compensating` Sagas and resumes them via `SagaRunner::resume`.
+- **Retention**: `PgMaintenanceWorker` (leader-elected) prunes expired `chronos_outbox`, `chronos_idempotency`, and `chronos_inbox` rows.
+- **Health Checks**: `HealthRegistry` aggregates `HealthCheck`s into a `HealthReport` (`Healthy` / `Degraded` / `Unhealthy`); `ProjectionLagHealthCheck` is built in.
 
 ---
 
@@ -91,12 +98,12 @@ Chronos enforces idempotency across all four architectural layers:
 | Crate | Status | Responsibility |
 | :--- | :--- | :--- |
 | `chronos-proto` | Implemented | Shared `.proto` contracts (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `IdempotencyRecord`, `EventMetadata`, plus CNCF `io.cloudevents.v1.CloudEvent`) & `prost` helpers |
-| `chronos-core` | Implemented | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`, `BrokerPublisher`, `InboxStore`, `MessageHandler`), `CommandHandler`, `ProjectionRunner`, `OutboxRelay`, `ConsumerProcessor`, and in-memory engine |
-| `chronos-store-pg` | Implemented | PostgreSQL Write DB (`PgEventStore`, `PgInboxStore`: canonical `schema/write.sql` + `init_schema`/`reset_schema`, ACID event+CloudEvents outbox append, snapshots, safe compaction, `pg_notify`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY` + polling fallback) |
+| `chronos-core` | Implemented | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`, `BrokerPublisher`, `InboxStore`, `MessageHandler`), `CommandHandler`, `ProjectionRunner`, `OutboxRelay`, `ConsumerProcessor`, upcasting, `ProjectionManager`, health checks, and in-memory engine |
+| `chronos-store-pg` | Implemented | PostgreSQL Write DB (`PgEventStore`, `PgInboxStore`: canonical `schema/write.sql` + `init_schema`/`reset_schema`, ACID event+CloudEvents outbox append, snapshots, safe compaction, `pg_notify`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY` + polling fallback) + `PgMaintenanceWorker` retention pruning |
 | `chronos-read-store` | Optional / Future | Additional Read DB #2 adapters (e.g., MongoDB / Redis) |
 | `chronos-broker-kafka` | Implemented | Kafka / Redpanda transport (`KafkaPublisher` & `KafkaConsumerWorker` via `rdkafka`) with CloudEvents v1.0 Protobuf + `ce_*` headers, manual offset commits, Inbox deduplication, exponential backoff retries & DLQ routing |
 | `chronos-grpc` | Implemented | `tonic` gRPC server/client interceptors, task-local `Metadata` & W3C `traceparent` propagation, and `ChronosError` -> `tonic::Status` conversions |
-| `chronos-saga` | Implemented | Event-sourced stateful Saga orchestrator (`SagaStep`, `SagaDefinition`, `SagaRunner`) with per-step timeouts, reverse-order compensations, and crash recovery (`resume`) |
+| `chronos-saga` | Implemented | Event-sourced stateful Saga orchestrator (`SagaStep`, `SagaDefinition`, `SagaRunner`) with per-step timeouts, reverse-order compensations, crash recovery (`resume`), and `SagaRecoveryWorker` |
 | `examples/ecommerce/contracts` | Implemented | Shared **public** wire contracts only (gRPC APIs + Kafka `CloudEvents` payloads); private domain events & snapshots stay inside each service |
 | `examples/ecommerce/services/*` | Implemented | 4 independent microservice crates & binaries (`inventory-svc`, `payment-svc`, `order-svc`, `notification-svc`) with clean `domain` / `grpc` / `projection` / `saga` boundaries |
 | `examples/ecommerce/flow-inspector` | Implemented | Local dev cluster composer, decoupled `TracingFlowLayer`, and interactive Flow Inspector Web UI (`--ui` / `--live`) |

@@ -38,4 +38,8 @@ CHRONOS_KAFKA_BROKERS=localhost:19092 \
 | `GET /api/events` | Server-Sent Events (SSE) stream pushing live updates to connected browsers. |
 | `POST /api/telemetry/ingest` | Ingests structured Chronos flow events directly from services (`FLOW_INSPECTOR_URL=http://127.0.0.1:3000`). |
 | `POST /v1/traces` | OpenTelemetry Protocol (OTLP/HTTP JSON) trace ingestion endpoint for visualizing W3C `traceparent` spans. |
+| `GET /api/kafka/topics/{topic}/messages` | Browses messages of a Kafka topic directly. |
+| `GET /api/kafka/groups/{group}/lag` | Per-partition consumer group lag. |
+| `POST /api/kafka/topics/{topic}/publish` | Publishes a test message to a topic. |
+| `POST /api/kafka/dlq/replay` | Replays Dead Letter Queue messages. |
 | `POST /api/actions/clear` | Clears in-memory inspector state for a fresh test run. |
