@@ -17,6 +17,7 @@ An **Event-Driven Architecture (EDA)**, **CQRS**, **Event Sourcing**, and **Stat
 - **End-to-End Idempotency**: Atomic write-side `idempotency_key` deduplication (`chronos_idempotency`), per-row `last_global_sequence` replay guards on projections (`upsert_at` / `apply_at`), consumer `InboxStore` deduplication (`chronos_inbox`), and deterministic per-step Saga keys.
 - **Configurable External Message Ordering**: Per-command, per-event, or handler-default `OrderingKey` (`Unordered`, `AggregateId`, or `Custom(String)`) mapped to Kafka partition keys (`NULL` key for unordered round-robin distribution; deterministic hashing for ordered streams) and CloudEvents `partitionkey`.
 - **Transactional Outbox Relay & Consumer Pipeline**: Atomic ACID writes of internal events + external CloudEvents outbox -> background `OutboxRelay` -> Kafka/Redpanda (`rdkafka`) -> `KafkaConsumerWorker` with manual offset commits, exponential backoff retries, and Dead Letter Queue (DLQ) routing.
+- **Production Operations (v0.2)**: zero-migration **Event Upcasting** (`EventUpcaster` / `UpcasterChain` / `UpcastingEventStore`), multi-projection `ProjectionManager` with `ProjectionLag` reporting, crash-resilient `SagaRecoveryWorker`, leader-elected `PgMaintenanceWorker` retention pruning, and reusable `HealthRegistry` health checks (`HealthStatus`, `ProjectionLagHealthCheck`).
 - **gRPC Trace Propagation & Event-Sourced Sagas**: `tonic` server/client interceptors with `tokio::task_local!` metadata propagation + `chronos-saga` orchestrating forward steps with per-step timeouts, reverse-order compensating rollbacks, and crash recovery (`resume()` / `execute_or_resume()`).
 
 ---
@@ -52,11 +53,11 @@ flowchart LR
 | Crate | Purpose |
 | :--- | :--- |
 | [`chronos-proto`](crates/chronos-proto) | Shared Protobuf envelopes (`EventEnvelope`, `SnapshotRecord`, `OutboxEnvelope`, `EventMetadata`, `IdempotencyRecord`) & official CNCF `io.cloudevents.v1.CloudEvent` |
-| [`chronos-core`](crates/chronos-core) | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`, `BrokerPublisher`, `InboxStore`, `MessageHandler`), `CommandHandler`, `ProjectionRunner`, `OutboxRelay`, `ConsumerProcessor`, and full in-memory test engine |
-| [`chronos-store-pg`](crates/chronos-store-pg) | PostgreSQL Write DB (`PgEventStore`, `PgInboxStore`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY`) |
+| [`chronos-core`](crates/chronos-core) | Core traits (`Aggregate`, `DomainEvent`, `IntegrationEvent`, `EventStore`, `Projection`, `CheckpointStore`, `BrokerPublisher`, `InboxStore`, `MessageHandler`), `CommandHandler`, `ProjectionRunner`, `OutboxRelay`, `ConsumerProcessor`, upcasting (`UpcasterChain`), `ProjectionManager`, health checks (`HealthRegistry`), and full in-memory test engine |
+| [`chronos-store-pg`](crates/chronos-store-pg) | PostgreSQL Write DB (`PgEventStore`, `PgInboxStore`) + Dedicated Read DB #2 (`PgCheckpointStore`, `PgProtoReadStore`, `PgProjectionWorker` with `LISTEN/NOTIFY`) + `PgMaintenanceWorker` retention pruning |
 | [`chronos-broker-kafka`](crates/chronos-broker-kafka) | Kafka / Redpanda transport (`KafkaPublisher`, `KafkaConsumerWorker` via `rdkafka`) with CloudEvents v1.0 headers, manual offset commits, poison-pill protection & DLQ |
 | [`chronos-grpc`](crates/chronos-grpc) | `tonic` server/client interceptors, `tokio::task_local!` metadata propagation (`correlation_id`, `causation_id`, `traceparent`, `x-idempotency-key`), and `ChronosError` -> `tonic::Status` conversions |
-| [`chronos-saga`](crates/chronos-saga) | Event-sourced stateful Saga orchestrator (`SagaStep`, `SagaDefinition`, `SagaRunner`) with per-step timeouts, reverse-order compensation & crash `resume()` |
+| [`chronos-saga`](crates/chronos-saga) | Event-sourced stateful Saga orchestrator (`SagaStep`, `SagaDefinition`, `SagaRunner`) with per-step timeouts, reverse-order compensation & crash `resume()` + `SagaRecoveryWorker` watchdog |
 
 ---
 
@@ -77,12 +78,12 @@ Pick only the crates your service needs:
 
 ```toml
 [dependencies]
-chronos-proto = "0.1"
-chronos-core = "0.1"
-chronos-store-pg = "0.1"       # PostgreSQL Write & Read DBs
-chronos-broker-kafka = "0.1"   # Kafka / Redpanda CloudEvents
-chronos-grpc = "0.1"           # tonic interceptors & status mapping
-chronos-saga = "0.1"           # Stateful Saga orchestrator
+chronos-proto = "0.2"
+chronos-core = "0.2"
+chronos-store-pg = "0.2"       # PostgreSQL Write & Read DBs
+chronos-broker-kafka = "0.2"   # Kafka / Redpanda CloudEvents
+chronos-grpc = "0.2"           # tonic interceptors & status mapping
+chronos-saga = "0.2"           # Stateful Saga orchestrator
 
 prost = "0.14"
 sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }

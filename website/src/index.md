@@ -28,12 +28,12 @@ Pick only the crates your service needs in `Cargo.toml` (Rust `1.100+`, Edition 
 
 ```toml
 [dependencies]
-chronos-proto = "0.1"
-chronos-core = "0.1"
-chronos-store-pg = "0.1"       # PostgreSQL Write DB & Dedicated Read DB #2
-chronos-broker-kafka = "0.1"   # Kafka / Redpanda CloudEvents v1.0 transport
-chronos-grpc = "0.1"           # tonic trace & idempotency interceptors
-chronos-saga = "0.1"           # Event-sourced stateful Saga orchestrator
+chronos-proto = "0.2"
+chronos-core = "0.2"
+chronos-store-pg = "0.2"       # PostgreSQL Write DB & Dedicated Read DB #2
+chronos-broker-kafka = "0.2"   # Kafka / Redpanda CloudEvents v1.0 transport
+chronos-grpc = "0.2"           # tonic trace & idempotency interceptors
+chronos-saga = "0.2"           # Event-sourced stateful Saga orchestrator
 ```
 
 See [Installation & Setup](getting-started/installation.md) for system prerequisites (`protoc`, `cmake`) and local Docker Compose infrastructure.
@@ -62,6 +62,14 @@ See [Installation & Setup](getting-started/installation.md) for system prerequis
   <div class="chronos-card">
     <h3>Multi-Pod PgLeaderElection</h3>
     <p>PostgreSQL advisory-lock leader election ensures only one replica runs <code>OutboxRelay</code> or <code>PgProjectionWorker</code> at a time, with automatic failover when a pod restarts.</p>
+  </div>
+  <div class="chronos-card">
+    <h3>Event Upcasting</h3>
+    <p>Evolve event schemas without migrations: <code>UpcasterChain</code> upgrades <code>v1 → v2 → v3</code> on read via <code>UpcastingEventStore</code>, with cycle detection and compacted-checkpoint passthrough.</p>
+  </div>
+  <div class="chronos-card">
+    <h3>Operations &amp; Health</h3>
+    <p><code>ProjectionManager</code> with lag reporting, <code>SagaRecoveryWorker</code> crash recovery, <code>PgMaintenanceWorker</code> retention pruning, and <code>HealthRegistry</code> health checks.</p>
   </div>
   <div class="chronos-card">
     <h3>Stateful Sagas &amp; Rollbacks</h3>

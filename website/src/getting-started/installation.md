@@ -15,12 +15,12 @@ Pick only the crates your service needs:
 
 ```toml
 [dependencies]
-chronos-proto = "0.1"
-chronos-core = "0.1"
-chronos-store-pg = "0.1"       # PostgreSQL Write & Read DBs
-chronos-broker-kafka = "0.1"   # Kafka / Redpanda CloudEvents
-chronos-grpc = "0.1"           # tonic interceptors & status mapping
-chronos-saga = "0.1"           # Stateful Saga orchestrator
+chronos-proto = "0.2"
+chronos-core = "0.2"
+chronos-store-pg = "0.2"       # PostgreSQL Write & Read DBs
+chronos-broker-kafka = "0.2"   # Kafka / Redpanda CloudEvents
+chronos-grpc = "0.2"           # tonic interceptors & status mapping
+chronos-saga = "0.2"           # Stateful Saga orchestrator
 
 prost = "0.14"
 sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }
