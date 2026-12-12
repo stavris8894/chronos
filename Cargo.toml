@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -29,12 +29,12 @@ categories = ["asynchronous", "database", "network-programming"]
 
 [workspace.dependencies]
 # Internal crates (version + path required for crates.io publishing)
-chronos-proto = { version = "0.1.0", path = "crates/chronos-proto" }
-chronos-core = { version = "0.1.0", path = "crates/chronos-core" }
-chronos-store-pg = { version = "0.1.0", path = "crates/chronos-store-pg" }
-chronos-broker-kafka = { version = "0.1.0", path = "crates/chronos-broker-kafka" }
-chronos-grpc = { version = "0.1.0", path = "crates/chronos-grpc" }
-chronos-saga = { version = "0.1.0", path = "crates/chronos-saga" }
+chronos-proto = { version = "0.2.0", path = "crates/chronos-proto" }
+chronos-core = { version = "0.2.0", path = "crates/chronos-core" }
+chronos-store-pg = { version = "0.2.0", path = "crates/chronos-store-pg" }
+chronos-broker-kafka = { version = "0.2.0", path = "crates/chronos-broker-kafka" }
+chronos-grpc = { version = "0.2.0", path = "crates/chronos-grpc" }
+chronos-saga = { version = "0.2.0", path = "crates/chronos-saga" }
 
 # Async runtime & traits
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

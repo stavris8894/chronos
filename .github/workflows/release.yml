@@ -2,14 +2,19 @@ name: Release & Publish Library
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    branches:
+      - main
+    paths:
+      - "Cargo.toml"
   workflow_dispatch:
     inputs:
       dry_run:
         description: "Validate & package without uploading to crates.io"
         type: boolean
         default: true
+
+permissions:
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -25,62 +30,81 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
+      should_release: ${{ steps.meta.outputs.should_release }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
-      - name: Extract workspace version & validate tag
+      - name: Check workspace version against existing git tags
         id: meta
         shell: bash
         run: |
           set -euo pipefail
           VERSION=$(awk -F'"' '/^\[workspace\.package\]/{in_sec=1; next} /^\[/{in_sec=0} in_sec && /^version *=/{print $2; exit}' Cargo.toml)
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::Could not extract [workspace.package] version from Cargo.toml."
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            DRY_RUN="${{ inputs.dry_run }}"
-          else
-            DRY_RUN="false"
-            TAG="${GITHUB_REF_NAME}"
-            if [[ "$TAG" != "v${VERSION}" ]]; then
-              echo "::error::Git tag '$TAG' does not match Cargo.toml workspace version 'v${VERSION}'."
-              exit 1
-            fi
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "Manual release dispatch for v${VERSION} (dry_run=${{ inputs.dry_run }})"
+            exit 0
           fi
-          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
-          echo "Preparing release v${VERSION} (dry_run=${DRY_RUN})"
+
+          echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "Tag v${VERSION} already exists — Cargo.toml change was not a version bump. Skipping release."
+          else
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "Detected new workspace version v${VERSION} — proceeding with automated release."
+          fi
 
       - name: Install system build dependencies
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler libprotobuf-dev pkg-config build-essential cmake zlib1g-dev
 
       - name: Install Rust toolchain
+        if: steps.meta.outputs.should_release == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
       - name: Cache Cargo registry and build artifacts
+        if: steps.meta.outputs.should_release == 'true'
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
+        if: steps.meta.outputs.should_release == 'true'
         run: cargo fmt --all -- --check
 
       - name: Run Clippy (strict pedantic, deny warnings)
+        if: steps.meta.outputs.should_release == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build Rustdoc (deny warnings)
+        if: steps.meta.outputs.should_release == 'true'
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps
 
       - name: Run workspace tests
+        if: steps.meta.outputs.should_release == 'true'
         run: cargo test --workspace
 
   publish-crates:
     name: Publish Crates to crates.io
     runs-on: ubuntu-latest
     needs: verify
+    if: needs.verify.outputs.should_release == 'true'
     environment: crates-io
     steps:
       - name: Checkout repository
@@ -175,24 +199,30 @@ jobs:
           done
 
   github-release:
-    name: Create GitHub Release
+    name: Tag & Create GitHub Release
     runs-on: ubuntu-latest
     needs: [verify, publish-crates]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.verify.outputs.dry_run == 'false'
+    if: needs.verify.outputs.should_release == 'true' && needs.verify.outputs.dry_run == 'false'
     permissions:
       contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
-      - name: Create or update GitHub Release with crate links
+      - name: Create git tag & GitHub Release with crate links
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.verify.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          CRATE_LINKS="### Published Crates (v${VERSION})
+          TAG="v${VERSION}"
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+
+          CRATE_LINKS="### Published Crates (${TAG})
           - [\`chronos-proto\`](https://crates.io/crates/chronos-proto/${VERSION}) — [docs.rs](https://docs.rs/chronos-proto/${VERSION})
           - [\`chronos-core\`](https://crates.io/crates/chronos-core/${VERSION}) — [docs.rs](https://docs.rs/chronos-core/${VERSION})
           - [\`chronos-store-pg\`](https://crates.io/crates/chronos-store-pg/${VERSION}) — [docs.rs](https://docs.rs/chronos-store-pg/${VERSION})
@@ -200,17 +230,18 @@ jobs:
           - [\`chronos-grpc\`](https://crates.io/crates/chronos-grpc/${VERSION}) — [docs.rs](https://docs.rs/chronos-grpc/${VERSION})
           - [\`chronos-saga\`](https://crates.io/crates/chronos-saga/${VERSION}) — [docs.rs](https://docs.rs/chronos-saga/${VERSION})"
 
-          if gh release view "v${VERSION}" >/dev/null 2>&1; then
-            EXISTING=$(gh release view "v${VERSION}" --json body --jq '.body')
-            if [[ "$EXISTING" != *"### Published Crates (v${VERSION})"* ]]; then
-              gh release edit "v${VERSION}" --notes "${EXISTING}
-
-          ${CRATE_LINKS}"
-            fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} already exists."
           else
-            gh release create "v${VERSION}" \
-              --title "Chronos v${VERSION}" \
-              --generate-notes \
-              --notes-start-tag "$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo '')" \
+            ARGS=(
+              release create "${TAG}"
+              --target "${GITHUB_SHA}"
+              --title "Chronos ${TAG}"
+              --generate-notes
               --notes "${CRATE_LINKS}"
+            )
+            if [[ -n "$PREV_TAG" ]]; then
+              ARGS+=(--notes-start-tag "$PREV_TAG")
+            fi
+            gh "${ARGS[@]}"
           fi
