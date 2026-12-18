@@ -37,7 +37,7 @@ jobs:
           tool: mdbook, mdbook-mermaid
 
       - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Install Mermaid assets & build book
         run: |
